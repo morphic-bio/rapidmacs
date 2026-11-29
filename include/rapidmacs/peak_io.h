@@ -86,6 +86,12 @@ bool WriteMacs3BdgcmpScoreBedGraphsFromTreatLambdaBdgs(
 // are the scan-quantized float pileup values as in the MACS3 bedGraph inputs.
 double Macs3BdgcmpPpoisNegLog10P(float treat_f, float ctrl_f, double pseudocount);
 
+bool WriteBamFoldEnrichmentChrom(FILE* out, const std::string& chrom,
+                                 const std::vector<int32_t>& treatment_end,
+                                 const std::vector<float>& treatment_value,
+                                 const std::vector<int32_t>& background_end,
+                                 const std::vector<float>& background_value, double pseudocount);
+
 }  // namespace peaks
 }  // namespace chromap
 

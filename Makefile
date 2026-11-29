@@ -14,6 +14,9 @@ AR ?= ar
 # kfunc.h and libhts.so). For a self-contained build, point HTSLIB_DIR at
 # a built copy of third_party/htslib (or any other htslib install).
 HTSLIB_DIR ?=
+# Directory containing a selected libdeflate shared library. Keep the
+# executable's decoder selection reproducible without changing system HTSlib.
+LIBDEFLATE_DIR ?=
 
 # -msse4.1 is an x86 flag and aarch64 compilers reject it. No source file uses
 # SSE intrinsics, so it is simply omitted off x86; the build is portable.
@@ -25,14 +28,42 @@ else
 ARCH_CXXFLAGS :=
 endif
 
-CXXFLAGS ?= -std=c++11 -Wall -Wextra -O3 -fopenmp $(ARCH_CXXFLAGS)
+# OpenMP. GCC, and clang on Linux, take -fopenmp for compiling and linking.
+# Apple's clang ships without an OpenMP runtime: it needs libomp
+# (brew install libomp) and the flag handed to the preprocessor. Homebrew GCC
+# (make CXX=g++-15) takes the plain flag on macOS as well. Override
+# OPENMP_CXXFLAGS and OPENMP_LDFLAGS to take control.
+BUILD_OS := $(shell uname -s)
+ifeq ($(BUILD_OS),Darwin)
+ifneq (,$(findstring clang,$(shell $(CXX) --version 2>/dev/null)))
+LIBOMP_PREFIX ?= $(shell brew --prefix libomp 2>/dev/null)
+OPENMP_CXXFLAGS ?= -Xpreprocessor -fopenmp $(if $(LIBOMP_PREFIX),-I$(LIBOMP_PREFIX)/include)
+OPENMP_LDFLAGS ?= $(if $(LIBOMP_PREFIX),-L$(LIBOMP_PREFIX)/lib) -lomp
+endif
+endif
+OPENMP_CXXFLAGS ?= -fopenmp
+OPENMP_LDFLAGS ?= -fopenmp
+
+CXXFLAGS ?= -std=c++11 -Wall -Wextra -O3 $(OPENMP_CXXFLAGS) $(ARCH_CXXFLAGS)
 CPPFLAGS_LOCAL = -Iinclude
 DEPFLAGS = -MMD -MP
-LDFLAGS_LOCAL = -lhts -lm -lz -lpthread -fopenmp
+LDFLAGS_LOCAL = -lhts -lm -lz -lpthread $(OPENMP_LDFLAGS)
 
 ifneq ($(strip $(HTSLIB_DIR)),)
 CPPFLAGS_LOCAL += -I$(HTSLIB_DIR)
 LDFLAGS_LOCAL := -L$(HTSLIB_DIR) $(LDFLAGS_LOCAL)
+else ifeq ($(BUILD_OS),Darwin)
+# Homebrew's htslib is outside the compiler's default search path on Apple
+# silicon (/opt/homebrew), so point at it when HTSLIB_DIR is not given.
+HTSLIB_PREFIX ?= $(shell brew --prefix htslib 2>/dev/null)
+ifneq ($(strip $(HTSLIB_PREFIX)),)
+CPPFLAGS_LOCAL += -I$(HTSLIB_PREFIX)/include
+LDFLAGS_LOCAL := -L$(HTSLIB_PREFIX)/lib $(LDFLAGS_LOCAL)
+endif
+endif
+
+ifneq ($(strip $(LIBDEFLATE_DIR)),)
+LDFLAGS_LOCAL += -L$(LIBDEFLATE_DIR) -Wl,--no-as-needed -ldeflate -Wl,--as-needed -Wl,-rpath,$(LIBDEFLATE_DIR)
 endif
 
 OBJDIR = build
@@ -40,12 +71,15 @@ LIBDIR = lib
 BINDIR = bin
 
 LIB_SOURCES = \
+    src/bam_stream_peaks.cc \
+    src/bampe_stream.cc \
     src/bdgpeakcall.cc \
     src/binned_signal.cc \
     src/call_peaks.cc \
     src/frag_compact_store.cc \
     src/fragment_input.cc \
     src/fragments.cc \
+    src/fragments_parallel.cc \
     src/macs3_bed_callpeak.cc \
     src/macs3_frag_peak_pipeline.cc \
     src/macs3_frag_workspace.cc \

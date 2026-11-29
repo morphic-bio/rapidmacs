@@ -209,7 +209,8 @@ int main() {
   chrom_names.push_back("chr1");
   chrom_names.push_back("chr2");
 
-  // Sorts on construction, so the sorted-iterator contract holds.
+  // Records are returned in the order given. They are already grouped by
+  // chromosome and sorted by start here, which the sorted-iterator contract needs.
   auto iter = macs3::WrapVectorFragmentIterator(std::move(fragments),
                                                 std::move(chrom_names));
 

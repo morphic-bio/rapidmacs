@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "rapidmacs/macs3_bdg_track.h"
+#include "rapidmacs/macs3_packed_positions.h"
 
 namespace chromap {
 namespace peaks {
@@ -103,7 +104,17 @@ bool CollectMacs3FragNarrowPeakRowsFromTracks(
     const std::vector<int32_t>* pos_array_positions = nullptr,
     bool macs3_float_peak_scores = false,
     const std::map<double, double>* region_p_to_q = nullptr,
-    bool call_summits = false);
+    bool call_summits = false,
+    // Alternative to pos_array_positions for the same positions, stored
+    // packed. At most one of the two is used (the packed one when non-empty).
+    const Macs3PackedPositions* packed_positions = nullptr);
+
+// Select peaks and report each summit's already-computed float32 Poisson score.
+bool CollectMacs3FragNarrowPeakRowsFromSavedScores(
+    const std::string& chrom_name, const Macs3BdgTrack& ppois,
+    const Macs3BdgTrack& treat, const Macs3BdgTrack& lambda, float cutoff,
+    int32_t min_length, int32_t max_gap, std::vector<Macs3FragNarrowPeakRow>* rows,
+    const std::vector<int32_t>* pos_array_positions, bool call_summits);
 
 // Region selection may use a qscore track while summit p/q values continue to
 // be evaluated from the original ppois track.
@@ -155,7 +166,7 @@ bool WriteMacs3FragNarrowPeakRowsWithScoreCap(
 // empty / total bp is non-positive.
 void BuildMacs3PqTable(const std::vector<Macs3BdgTrack>& ppois_tracks,
                        std::map<double, double>* p_to_q,
-                       bool macs3_float_math = false);
+                       bool macs3_float_math = false, int threads = 1);
 
 // Convert pscore tracks to MACS3 qscore tracks using a genome-wide pqtable.
 // Positions are unchanged and values use float32, matching CallPeakUnit's

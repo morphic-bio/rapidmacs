@@ -1,6 +1,7 @@
 #ifndef RAPIDMACS_FRAGMENTS_H_
 #define RAPIDMACS_FRAGMENTS_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -23,6 +24,13 @@ class FragmentIterator {
   // or on unrecoverable error (use Error() to distinguish).
   virtual bool Next(FragmentRecord* out) = 0;
 
+  // Batched form of Next(): on true, *records points at *count (> 0)
+  // consecutive records that stay valid until the next call on this iterator.
+  // The sequence is exactly the one Next() would return. Returns false at EOF
+  // or on error, as Next(). Do not mix Next() and NextBatch() on one iterator.
+  // The default implementation gathers records from Next().
+  virtual bool NextBatch(const FragmentRecord** records, size_t* count);
+
   // Stable id -> name map. Indices match FragmentRecord::chrom_id.
   // Names are interned in first-seen order; the vector grows monotonically.
   virtual const std::vector<std::string>& ChromNames() const = 0;
@@ -30,6 +38,9 @@ class FragmentIterator {
   // Empty when no error. Populated only after Next() returns false due to
   // a parse or I/O failure (vs end-of-stream).
   virtual const std::string& Error() const = 0;
+
+ private:
+  std::vector<FragmentRecord> default_batch_;
 };
 
 // Reads a Cell Ranger/Chromap fragments TSV (plain or gzipped):
@@ -52,12 +63,25 @@ class FragmentIterator {
 std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
     const std::string& path);
 
+// As above, with `threads` worker threads for the read. When threads > 1 and
+// the file is BGZF (a gzip file whose blocks carry the BC extra subfield, as
+// written by bgzip and by Cell Ranger/Chromap fragment files), blocks are
+// inflated on several threads and lines are parsed in parallel batches. The
+// records, the chromosome ids, and the error messages (including line numbers)
+// are identical to the serial iterator. Any other file (plain text, or a
+// single-stream gzip, which cannot be split) is read serially, whatever
+// `threads` is. The iterator owns its threads and joins them on destruction.
+std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
+    const std::string& path, int threads);
+
 // Iterator over an in-memory vector of FragmentRecords. Useful as an adapter
 // for callers (e.g. libchromap concurrent path) that buffer fragments
-// during mapping rather than streaming them. Construction sorts the input
-// vector by (chrom_id, start, end) so the output stream satisfies the
-// chrom-grouped + start-sorted constraint required by
-// RunMacs3FragPeakPipelineFromSortedIterator.
+// during mapping rather than streaming them. The records are returned in the
+// order given and are never sorted or copied. A caller that passes the
+// iterator to RunMacs3FragPeakPipelineFromSortedIterator must therefore supply
+// them grouped by chromosome and in nondecreasing start order, as an aligner
+// emits them; that entry point reports a violation as an error. (Up to v1.0.2
+// construction sorted the vector by chrom_id, start and end.)
 //
 // `chrom_names` is the id->name table used by ChromNames(); it must cover
 // every chrom_id present in `fragments` (chrom_names.size() > max chrom_id).

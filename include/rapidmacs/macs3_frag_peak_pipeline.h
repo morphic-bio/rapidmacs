@@ -15,8 +15,11 @@ namespace peaks {
 class StageProfileCollector;
 struct Macs3FragPeakWorkspace;
 
+enum class StreamPeakScoreMode { automatic, pairs, capped_memo };
+
 // Parameters for the validated MACS3-compatible FRAG pileup → lambda → ppois
 // → bdgpeakcall → narrowPeak/summits path (see parity harnesses).
+
 struct Macs3FragPeakPipelineParams {
   // New public API: threshold_mode/qvalue_cutoff. The older
   // cutoff_is_qvalue field below remains supported for existing consumers.
@@ -64,6 +67,8 @@ struct Macs3FragPeakPipelineParams {
   // at finalize. Set to false for a smaller-memory shortcut that
   // diverges on ~2% of summits at PBMC scale.
   bool byte_parity_summits = true;
+  // Automatic selection uses exact distinct float pairs from compaction.
+  StreamPeakScoreMode stream_score_mode = StreamPeakScoreMode::automatic;
 };
 
 // Optional explicit intermediate bedGraph paths (empty = files under work_dir).
@@ -90,7 +95,11 @@ bool RunMacs3FragPeakPipelineFromFragments(
     std::string* error_message,
     StageProfileCollector* stage_profile = nullptr,
     bool release_fragments_after_workspace = true,
-    const std::vector<ChromFragments>* control_by_chrom = nullptr);
+    const std::vector<ChromFragments>* control_by_chrom = nullptr,
+    // When non-null it must be the same vector as control_by_chrom, and the
+    // pipeline may release its fragments as soon as they are consumed (lower
+    // peak memory). The caller must not read them afterwards.
+    std::vector<ChromFragments>* consumable_control = nullptr);
 
 // Streaming entry point: drains a RapidMACS FragmentIterator directly into
 // the workspace without materializing the per-chrom fragment list first.
@@ -115,18 +124,12 @@ bool RunMacs3FragPeakPipelineFromIterator(
     std::string* error_message,
     StageProfileCollector* stage_profile = nullptr);
 
-// Sweep-line streaming entry point: same outputs as
-// RunMacs3FragPeakPipelineFromIterator but uses the Macs3FragSweepWorkspace
-// instead of the events-buffer workspace, producing treat/lambda BdgTracks
-// incrementally. **Requires chrom-grouped, start-sorted input** —
-// monotonically non-decreasing chrom_id across calls and monotonically
-// non-decreasing start within each chrom_id. On violation returns false
-// with a descriptive error. Memory peak is bounded by max in-flight
-// fragment-end window events (typically tens of KB total).
-//
-// Use this for FileFragmentIterator (Chromap/ARC fragments TSV are
-// already chrom + start sorted). The bytewise output of treat / lambda /
-// ppois / narrowPeak is identical to the non-streaming path.
+// Consumes chromosome-grouped fragments in nondecreasing start order and
+// reports a descriptive error if either ordering condition fails. The input
+// ring feeds integer pileup and local-window changes. Peak-only MACS3 mode
+// joins these into compact runs, scores them once and retains the scores for peak calling.
+// Requested diagnostic tracks and historical score arithmetic use the
+// materialized normalized workspace.
 bool RunMacs3FragPeakPipelineFromSortedIterator(
     macs3::FragmentIterator& iter,
     const Macs3FragPeakPipelineParams& params,
@@ -137,6 +140,16 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
     std::string* error_message,
     StageProfileCollector* stage_profile = nullptr);
 
+// Peak-only call on a coordinate-sorted BGZF fragments file read as several pieces, one
+// producer and ring per piece (no index needed). Returns false when that reader does not apply:
+// one thread, a file that is not BGZF or cannot be cut, unsorted input, or a rejected line. The
+// caller then uses RunMacs3FragPeakPipelineFromSortedIterator, which reports those conditions.
+// On true, *ok says whether the peak files were written.
+bool RunMacs3FragPeakPipelineFromFragmentPieces(
+    const std::string& path, int threads, const Macs3FragPeakPipelineParams& params,
+    const std::string& narrowpeak_out, const std::string& summits_out, bool* ok,
+    std::string* error_message, StageProfileCollector* stage_profile = nullptr);
+
 bool RunMacs3FragPeakPipelineFromWorkspace(
     Macs3FragPeakWorkspace* workspace,
     const Macs3FragPeakPipelineParams& params,
@@ -146,6 +159,20 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
     const std::string& work_dir_parent, std::string* work_dir_used,
     std::string* error_message,
     StageProfileCollector* stage_profile = nullptr);
+
+// Accept tracks whose normalization and summit positions are already final.
+bool RunMacs3FragPeakPipelineFromWorkspace(
+    Macs3FragPeakWorkspace* workspace,
+    const Macs3FragPeakPipelineParams& params,
+    const Macs3FragPeakPipelinePaths& user_paths,
+    const std::string& narrowpeak_out, const std::string& summits_out,
+    const std::string& keep_intermediates_dir,
+    const std::string& work_dir_parent, std::string* work_dir_used,
+    std::string* error_message,
+    StageProfileCollector* stage_profile, bool finalized_tracks);
+
+bool ResolvePeakThreshold(const Macs3FragPeakPipelineParams& params, float* cutoff,
+                          bool* qvalue_mode);
 
 }  // namespace peaks
 }  // namespace chromap

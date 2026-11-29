@@ -15,17 +15,19 @@ sustained work and for the permissive licence under which it is released.
 
 RapidMACS reproduces the paired-end narrow peak-calling behaviour of
 `macs3 callpeak` v3.0.3. It is an independent implementation, not a port:
-it was written clean-room from MACS3's published algorithmic specification
+it was written from MACS3's published algorithmic specification
 and validated by comparing its outputs against MACS3 v3.0.3 reference
 outputs. **No MACS3 code is included in this software**, in original or
 translated form, and RapidMACS is not a derivative work of MACS3.
 
-One behaviour could not be reconstructed from the specification alone: the
-per-event `pos_array` that MACS3 iterates when selecting the median member of
-a tied pileup maximum during summit calling. For that behaviour, and for
-comparable low-level details needed to reach byte-for-byte output equivalence,
-MACS3's openly available source was consulted to determine what the reference
-implementation does. The resulting RapidMACS code
+We read, and in places instrumented, MACS3 v3.0.3 wherever its published
+descriptions and its output files did not settle the exact behaviour that
+byte-identical output requires. That includes its score-table arithmetic and
+how it uses the per-event `pos_array` to select the median position at a tied
+pileup maximum during summit calling. Comments in the RapidMACS source name
+the MACS3 routine that each such part corresponds to; the README lists them
+under "Relationship to MACS3". The BSD 3-Clause License permits this reading.
+The RapidMACS summit code
 (`src/macs3_pos_array.cc`, `include/rapidmacs/macs3_pos_array.h`) was written
 independently and documents the correspondence to MACS3's
 `Pileup.quick_pileup` and `Pileup.se_all_in_one_pileup`.

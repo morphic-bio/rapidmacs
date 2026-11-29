@@ -81,13 +81,14 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--peak-caller-threads N` | 1 | Process chromosomes concurrently. The published scaling is 3.5–8.0× from 1 to 24 threads, bounded by the ~24 large human chromosomes and by serial input parsing. |
+| `--peak-caller-threads N` | 1 | Process chromosomes concurrently. The published scaling is 3.5–8.0× from 1 to 24 threads, bounded by the ~24 large human chromosomes and by input reading. A BGZF fragments file (what bgzip and Cell Ranger write) is inflated and parsed on these threads too; a plain-text or single-stream gzip file is read serially. |
 | `--profile-stages PATH` | — | Per-stage timing TSV (wall, user, sys, RSS, rows, bytes). |
 
 Threading is over chromosomes, so more threads than large chromosomes buys
-nothing. BAMPE input scales better than gzipped fragments: a BAM is a series of
-independently inflatable BGZF blocks, whereas a plain gzip file is one deflate
-stream that must be inflated serially.
+nothing. Input scales when it is made of independently inflatable BGZF blocks: a
+BAM, or a BGZF fragments file (`bgzip`, Cell Ranger; check with `file`, which
+reports "Blocked GNU Zip Format"). A plain gzip file is one deflate stream that
+must be inflated serially, so re-compress it with `bgzip` to use several threads.
 
 ## Parity controls
 

@@ -1,4 +1,5 @@
 #include "rapidmacs/macs3_frag_peak_pipeline.h"
+#include "rapidmacs/bampe_stream.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "chrom_order.h"
 #include "rapidmacs/bdgpeakcall.h"
 #include "rapidmacs/macs3_frag_sweep.h"
 #include "rapidmacs/macs3_frag_workspace.h"
@@ -72,6 +74,8 @@ int NormalizeThreads(int requested, size_t n_tasks) {
   return static_cast<int>(std::min(rt, n_tasks));
 }
 
+}  // namespace
+
 bool ResolvePeakThreshold(const Macs3FragPeakPipelineParams& params,
                           float* cutoff, bool* qvalue_mode) {
   if (cutoff == nullptr || qvalue_mode == nullptr) return false;
@@ -94,8 +98,6 @@ bool ResolvePeakThreshold(const Macs3FragPeakPipelineParams& params,
   return true;
 }
 
-}  // namespace
-
 float BdgPeakCallCutoffFromPValue(double p_value) {
   if (p_value <= 0.0 || p_value > 1.0 || std::isnan(p_value)) {
     return -1.f;
@@ -112,7 +114,8 @@ bool RunMacs3FragPeakPipelineFromFragments(
     const std::string& work_dir_parent, std::string* work_dir_used,
     std::string* error_message, StageProfileCollector* stage_profile,
     bool release_fragments_after_workspace,
-    const std::vector<ChromFragments>* control_by_chrom) {
+    const std::vector<ChromFragments>* control_by_chrom,
+    std::vector<ChromFragments>* consumable_control) {
   auto fail = [&](const char* msg) {
     if (error_message) {
       *error_message = msg;
@@ -196,9 +199,28 @@ bool RunMacs3FragPeakPipelineFromFragments(
       control_by_chrom == nullptr && !params.no_lambda;
   Macs3FragPeakWorkspace workspace;
   {
+    // Fragments loaded from BAM/BEDPE are start-sorted per chromosome, which
+    // is what the sorted-endpoint merge needs. Anything else (programmatic
+    // callers) keeps the events-buffer workspace.
+    bool sorted_input = true;
+    for (const ChromFragments& ch : *by_chrom) {
+      int32_t prev = std::numeric_limits<int32_t>::min();
+      for (const Fragment& f : ch.frags) {
+        if (f.start < prev) { sorted_input = false; break; }
+        prev = f.start;
+      }
+      if (!sorted_input) break;
+    }
+    const bool use_sorted_merge = sorted_input && !by_chrom->empty() &&
+                                  std::getenv("RAPIDMACS_EVENTS_WORKSPACE") == nullptr;
     auto build_workspace = [&]() {
       const bool ok =
-          BuildMacs3FragWorkspaceFromFragments(*by_chrom, workspace_params, &workspace);
+          use_sorted_merge
+              ? BuildMacs3FragTracksFromSortedFragments(
+                    by_chrom, workspace_params, &workspace, peak_threads,
+                    release_fragments_after_workspace)
+              : BuildMacs3FragWorkspaceFromFragments(*by_chrom, workspace_params,
+                                                     &workspace, peak_threads);
       if (ok && release_fragments_after_workspace) {
         std::vector<ChromFragments>().swap(*by_chrom);
       }
@@ -214,7 +236,7 @@ bool RunMacs3FragPeakPipelineFromFragments(
       }
       stage_profile->Record("build_workspace", t0, StageProfileCollector::Now(),
                             n_frag_rows, static_cast<int64_t>(workspace.chrom_names.size()),
-                            0, "in_memory_events");
+                            0, use_sorted_merge ? "parallel_sorted_endpoint_merge" : "in_memory_events");
     } else {
       if (!build_workspace()) {
         if (own_workdir) {
@@ -230,12 +252,18 @@ bool RunMacs3FragPeakPipelineFromFragments(
   // endpoints together with raw control-window positions during lambda
   // finalization below.
   if (control_by_chrom == nullptr && !params.no_lambda &&
-      workspace.params.byte_parity_summits &&
-      !FinalizeMacs3FragPosArrayPositions(&workspace, peak_threads)) {
-    if (own_workdir) {
-      RemoveTree(work);
+      workspace.params.byte_parity_summits) {
+    StageProfileCollector::Tick start{};
+    if (stage_profile) start = StageProfileCollector::Now();
+    if (!FinalizeMacs3FragPosArrayPositions(&workspace, peak_threads)) {
+      if (own_workdir) RemoveTree(work);
+      return fail("FinalizeMacs3FragPosArrayPositions failed");
     }
-    return fail("FinalizeMacs3FragPosArrayPositions failed");
+    if (stage_profile) {
+      stage_profile->Record("finalize_pos_array_positions", start,
+                            StageProfileCollector::Now(), n_frag_rows,
+                            workspace.chrom_names.size(), 0, "byte_parity_summits");
+    }
   }
 
   {
@@ -273,6 +301,11 @@ bool RunMacs3FragPeakPipelineFromFragments(
         cp.keep_duplicates_all = params.keep_duplicates_all;
         cp.scale_to_large = params.scale_to_large;
         cp.no_lambda = params.no_lambda;
+        if (consumable_control != nullptr &&
+            consumable_control == control_by_chrom) {
+          return FinalizeMacs3FragLambdaTracksWithControl(
+              &workspace, consumable_control, cp, peak_threads);
+        }
         return FinalizeMacs3FragLambdaTracksWithControl(
             &workspace, *control_by_chrom, cp, peak_threads);
       }
@@ -369,6 +402,15 @@ bool RunMacs3FragPeakPipelineFromFragments(
       }
       return fail("WriteMacs3BdgTracksBedGraph ppois failed");
     }
+    // The export route reads plain vectors; unpack (rare, not a speed path).
+    for (size_t i = 0; i < workspace.pos_array_packed.size(); ++i) {
+      if (workspace.pos_array_packed[i].empty()) continue;
+      if (workspace.pos_array_positions.size() != workspace.chrom_names.size()) {
+        workspace.pos_array_positions.resize(workspace.chrom_names.size());
+      }
+      workspace.pos_array_positions[i] = workspace.pos_array_packed[i].ToVector();
+      workspace.pos_array_packed[i].clear();
+    }
     if (!RunMacs3FragPpoisNarrowPeaksFromTracks(
             workspace.chrom_names, workspace.ppois_tracks, workspace.treat_tracks,
             workspace.lambda_tracks, threshold_cutoff, params.min_length,
@@ -387,6 +429,8 @@ bool RunMacs3FragPeakPipelineFromFragments(
     }
   } else {
     StageProfileCollector::Tick t_ppois_start{};
+    StageProfileCollector::Tick t_ppois_end{};
+    StageProfileCollector::Tick t_pqtable_end{};
     StageProfileCollector::Tick t_regions_start{};
     if (stage_profile) {
       t_ppois_start = StageProfileCollector::Now();
@@ -398,31 +442,49 @@ bool RunMacs3FragPeakPipelineFromFragments(
     std::vector<Macs3BdgTrack> ppois_tracks_all(n_chrom);
     std::vector<char> ok(n_chrom, 1);
     const int threads = NormalizeThreads(peak_threads, n_chrom);
+    const std::vector<size_t> chrom_order = LargestFirstOrder(n_chrom, [&](size_t c) {
+      return workspace.treat_tracks[c].p.size() + workspace.lambda_tracks[c].p.size();
+    });
+    // One score cache per pipeline call, shared by all chromosomes/threads
+    // and released when it goes out of scope.
+    std::unique_ptr<Macs3PpoisScoreCache> score_cache(new Macs3PpoisScoreCache(
+        params.score_pseudocount, !params.macs3_float_score_math,
+        EstimateMacs3PpoisPairCount(workspace.treat_tracks,
+                                    workspace.lambda_tracks)));
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(threads > 1)
     for (int64_t ii = 0; ii < static_cast<int64_t>(n_chrom); ++ii) {
-      const size_t i = static_cast<size_t>(ii);
+      const size_t i = chrom_order[static_cast<size_t>(ii)];
       if (!BuildMacs3FragPpoisTrack(workspace.treat_tracks[i],
                                     workspace.lambda_tracks[i],
                                     params.score_pseudocount,
                                     &ppois_tracks_all[i],
-                                    !params.macs3_float_score_math)) {
+                                    !params.macs3_float_score_math,
+                                    score_cache.get())) {
         ok[i] = 0;
       }
     }
+    score_cache.reset();
     if (std::find(ok.begin(), ok.end(), 0) != ok.end()) {
       if (own_workdir) RemoveTree(work);
       return fail("chromosome-at-a-time ppois construction failed");
     }
+    if (stage_profile) t_ppois_end = StageProfileCollector::Now();
     std::map<double, double> pqtable;
     BuildMacs3PqTable(ppois_tracks_all, &pqtable,
-                      params.macs3_float_score_math);
+                      params.macs3_float_score_math, threads);
+    if (stage_profile) t_pqtable_end = StageProfileCollector::Now();
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(threads > 1)
     for (int64_t ii = 0; ii < static_cast<int64_t>(n_chrom); ++ii) {
-      const size_t i = static_cast<size_t>(ii);
+      const size_t i = chrom_order[static_cast<size_t>(ii)];
       const std::vector<int32_t>* pap =
           (workspace.params.byte_parity_summits &&
            i < workspace.pos_array_positions.size())
               ? &workspace.pos_array_positions[i]
+              : nullptr;
+      const Macs3PackedPositions* packed =
+          (workspace.params.byte_parity_summits &&
+           i < workspace.pos_array_packed.size())
+              ? &workspace.pos_array_packed[i]
               : nullptr;
       if (!CollectMacs3FragNarrowPeakRowsFromTracks(
               workspace.chrom_names[i], ppois_tracks_all[i],
@@ -431,12 +493,15 @@ bool RunMacs3FragPeakPipelineFromFragments(
               params.max_gap, params.score_pseudocount, &rows_by_chrom[i], pap,
               params.macs3_float_score_math,
               qvalue_mode ? &pqtable : nullptr,
-              params.call_summits)) {
+              params.call_summits, packed)) {
         ok[i] = 0;
         continue;
       }
       if (i < workspace.pos_array_positions.size()) {
         std::vector<int32_t>().swap(workspace.pos_array_positions[i]);
+      }
+      if (i < workspace.pos_array_packed.size()) {
+        workspace.pos_array_packed[i].clear();
       }
       if (!export_treat) {
         std::vector<int32_t>().swap(workspace.treat_tracks[i].p);
@@ -466,6 +531,12 @@ bool RunMacs3FragPeakPipelineFromFragments(
         &rows, params.fold_enrichment_cutoff);
     if (stage_profile) {
       t_regions_start = StageProfileCollector::Now();
+      stage_profile->Record("score_build_ppois", t_ppois_start, t_ppois_end,
+                            n_frag_rows, n_chrom, 0, "chromosome_parallel");
+      stage_profile->Record("score_build_pqtable", t_ppois_end, t_pqtable_end,
+                            n_frag_rows, pqtable.size(), 0, "genome_wide");
+      stage_profile->Record("score_collect_regions", t_pqtable_end, t_regions_start,
+                            n_frag_rows, rows.size(), 0, "includes_row_merge_and_filter");
       stage_profile->Record("finalize_ppois_tracks", t_ppois_start, t_regions_start,
                             n_frag_rows, static_cast<int64_t>(workspace.chrom_names.size()),
                             0, "chromosome_at_a_time;includes_region_collection;threads=" +
@@ -596,6 +667,26 @@ bool RunMacs3FragPeakPipelineFromIterator(
       stage_profile);
 }
 
+bool RunMacs3FragPeakPipelineFromFragmentPieces(
+    const std::string& path, int threads, const Macs3FragPeakPipelineParams& params,
+    const std::string& narrowpeak_out, const std::string& summits_out, bool* ok,
+    std::string* error_message, StageProfileCollector* stage_profile) {
+  *ok = false;
+  if (narrowpeak_out.empty() || summits_out.empty() || !params.macs3_float_score_math) return false;
+  BamStreamTracks tracks;
+  std::string err;
+  const auto start = StageProfileCollector::Now();
+  if (!StreamSortedFragmentFilePieces(path, threads, params, &tracks, &err)) return false;
+  if (stage_profile)
+    stage_profile->Record("stream_fragment_runs", start, StageProfileCollector::Now(),
+                          tracks.stats.records_read, tracks.chroms.size(), 0,
+                          "weighted_integer_runs_in_pieces");
+  *ok = CallBamStreamPeaks(&tracks, nullptr, params, narrowpeak_out, summits_out, stage_profile,
+                           &err);
+  if (!*ok && error_message) *error_message = err;
+  return true;
+}
+
 bool RunMacs3FragPeakPipelineFromSortedIterator(
     macs3::FragmentIterator& iter,
     const Macs3FragPeakPipelineParams& params,
@@ -611,85 +702,30 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
   if (narrowpeak_out.empty() || summits_out.empty()) {
     return fail("narrowPeak and summits output paths are required");
   }
-  Macs3FragWorkspaceParams workspace_params;
-  workspace_params.frag_pileup_max_count = params.frag_pileup_max_count;
-  workspace_params.macs3_uint8_counts = params.macs3_uint8_counts;
-  workspace_params.effective_genome_size = params.effective_genome_size;
-  workspace_params.llocal_bp = params.llocal_bp;
-  workspace_params.score_pseudocount = params.score_pseudocount;
-  workspace_params.byte_parity_summits = params.byte_parity_summits;
-  workspace_params.build_treatment_local_lambda_events = !params.no_lambda;
-  workspace_params.capture_raw_pos_array_endpoints = !params.no_lambda;
-
-  StageProfileCollector::Tick t_load_start{};
-  if (stage_profile) t_load_start = StageProfileCollector::Now();
-  int64_t n_frag_rows = 0;
-  std::vector<ChromFragments> by_chrom;
-  int32_t previous_chrom_id = -1;
-  int32_t previous_start = -1;
-  macs3::FragmentRecord rec;
-  while (iter.Next(&rec)) {
-    if (rec.chrom_id < 0 || rec.end <= rec.start) continue;
-    if (rec.chrom_id < previous_chrom_id) {
-      return fail("input not chrom-grouped (chrom_id decreased after transition)");
-    }
-    if (rec.chrom_id != previous_chrom_id) {
-      previous_chrom_id = rec.chrom_id;
-      previous_start = -1;
-      if (static_cast<size_t>(rec.chrom_id) >= by_chrom.size()) {
-        by_chrom.resize(static_cast<size_t>(rec.chrom_id) + 1);
-      }
-    }
-    if (rec.start < previous_start) {
-      return fail("input not start-sorted within chromosome");
-    }
-    if (rec.count >
-        static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
-      return fail("fragment count exceeds int32 range");
-    }
-    previous_start = rec.start;
-    Fragment f;
-    f.start = rec.start;
-    f.end = rec.end;
-    f.count = static_cast<int32_t>(rec.count);
-    ChromFragments& ch = by_chrom[static_cast<size_t>(rec.chrom_id)];
-    ch.frags.push_back(f);
-    ch.max_end = std::max(ch.max_end, f.end);
-    ++n_frag_rows;
+  BamStreamTracks tracks;
+  std::string err;
+  const auto start = StageProfileCollector::Now();
+  if (!StreamSortedFragmentTracks(iter, params, &tracks, &err)) return fail(err);
+  if (stage_profile)
+    stage_profile->Record("stream_fragment_runs", start, StageProfileCollector::Now(),
+                          tracks.stats.records_read, tracks.chroms.size(), 0,
+                          "weighted_integer_runs");
+  if (keep_intermediates_dir.empty() && user_paths.treat_bdg.empty() &&
+      user_paths.lambda_bdg.empty() && user_paths.ppois_bdg.empty() &&
+      params.macs3_float_score_math) {
+    if (work_dir_used) work_dir_used->clear();
+    if (!CallBamStreamPeaks(&tracks, nullptr, params, narrowpeak_out, summits_out, stage_profile,
+                            &err))
+      return fail(err);
+    return true;
   }
-  if (!iter.Error().empty()) return fail(iter.Error());
-  const std::vector<std::string>& chrom_names = iter.ChromNames();
-  if (chrom_names.size() < by_chrom.size()) {
-    return fail("iterator chromosome table is smaller than observed chrom ids");
-  }
-  for (size_t i = 0; i < by_chrom.size(); ++i) by_chrom[i].name = chrom_names[i];
-  if (stage_profile) {
-    stage_profile->Record("load_fragments", t_load_start,
-                          StageProfileCollector::Now(), n_frag_rows,
-                          static_cast<int64_t>(by_chrom.size()), 0,
-                          "block_parser;chrom_grouped;start_sorted");
-  }
-
   Macs3FragPeakWorkspace workspace;
-  workspace.params = workspace_params;
-  StageProfileCollector::Tick t_build_start{};
-  if (stage_profile) t_build_start = StageProfileCollector::Now();
-  if (!BuildMacs3FragTracksFromSortedFragments(
-          &by_chrom, workspace_params, &workspace,
-          params.peak_caller_threads, true)) {
-    return fail("BuildMacs3FragTracksFromSortedFragments failed");
-  }
-  if (stage_profile) {
-    stage_profile->Record("build_workspace", t_build_start,
-                          StageProfileCollector::Now(), n_frag_rows,
-                          static_cast<int64_t>(workspace.chrom_names.size()), 0,
-                          "parallel_sorted_endpoint_merge");
-  }
-
-  return RunMacs3FragPeakPipelineFromWorkspace(
-      &workspace, params, user_paths, narrowpeak_out, summits_out,
-      keep_intermediates_dir, work_dir_parent, work_dir_used, error_message,
-      stage_profile);
+  if (!BuildBamStreamTracks(tracks, nullptr, params, &workspace))
+    return fail("failed to scale sorted fragment runs");
+  tracks = BamStreamTracks();
+  return RunMacs3FragPeakPipelineFromWorkspace(&workspace, params, user_paths, narrowpeak_out,
+                                               summits_out, keep_intermediates_dir, work_dir_parent,
+                                               work_dir_used, error_message, stage_profile, true);
 }
 
 bool RunMacs3FragPeakPipelineFromWorkspace(
@@ -701,6 +737,20 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
     const std::string& work_dir_parent, std::string* work_dir_used,
     std::string* error_message,
     StageProfileCollector* stage_profile) {
+  return RunMacs3FragPeakPipelineFromWorkspace(workspace, params, user_paths,
+      narrowpeak_out, summits_out, keep_intermediates_dir, work_dir_parent,
+      work_dir_used, error_message, stage_profile, false);
+}
+
+bool RunMacs3FragPeakPipelineFromWorkspace(
+    Macs3FragPeakWorkspace* workspace,
+    const Macs3FragPeakPipelineParams& params,
+    const Macs3FragPeakPipelinePaths& user_paths,
+    const std::string& narrowpeak_out, const std::string& summits_out,
+    const std::string& keep_intermediates_dir,
+    const std::string& work_dir_parent, std::string* work_dir_used,
+    std::string* error_message,
+    StageProfileCollector* stage_profile, bool finalized_tracks) {
   auto fail = [&](const char* msg) {
     if (error_message) {
       *error_message = msg;
@@ -798,6 +848,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
         std::vector<std::string> new_names(n);
         std::vector<Macs3BdgTrack> new_treat(n), new_lambda(n), new_ppois(n);
         std::vector<Macs3FragEventBuffer> new_events(n);
+        std::vector<Macs3PackedPositions> new_packed(n);
         std::vector<std::vector<int32_t>> new_pos(n);
         std::vector<std::vector<int32_t>> new_cap_s(n);
         std::vector<std::vector<int32_t>> new_cap_e(n);
@@ -814,6 +865,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
           if (have_lambda) new_lambda[i] = std::move(workspace->lambda_tracks[order[i]]);
           if (have_ppois) new_ppois[i] = std::move(workspace->ppois_tracks[order[i]]);
           if (have_events) new_events[i] = std::move(workspace->events_by_chrom[order[i]]);
+          if (workspace->pos_array_packed.size() == n) new_packed[i] = std::move(workspace->pos_array_packed[order[i]]);
           if (have_pos) new_pos[i] = std::move(workspace->pos_array_positions[order[i]]);
           if (have_cap_s) new_cap_s[i] = std::move(workspace->pos_array_starts_capture[order[i]]);
           if (have_cap_e) new_cap_e[i] = std::move(workspace->pos_array_ends_capture[order[i]]);
@@ -823,6 +875,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
         if (have_lambda) workspace->lambda_tracks = std::move(new_lambda);
         if (have_ppois) workspace->ppois_tracks = std::move(new_ppois);
         if (have_events) workspace->events_by_chrom = std::move(new_events);
+        if (workspace->pos_array_packed.size() == n) workspace->pos_array_packed = std::move(new_packed);
         if (have_pos) workspace->pos_array_positions = std::move(new_pos);
         if (have_cap_s) workspace->pos_array_starts_capture = std::move(new_cap_s);
         if (have_cap_e) workspace->pos_array_ends_capture = std::move(new_cap_e);
@@ -835,7 +888,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
   // Build pos_array positions if requested (no-op for sweep workspace,
   // which already populated; events workspace consumes the capture
   // buffers here).
-  if (workspace->params.byte_parity_summits && !params.no_lambda) {
+  if (!finalized_tracks && workspace->params.byte_parity_summits && !params.no_lambda) {
     if (!FinalizeMacs3FragPosArrayPositions(workspace, peak_threads)) {
       cleanup_on_fail();
       return fail("FinalizeMacs3FragPosArrayPositions failed");
@@ -848,7 +901,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
       tk0 = tk1;
     }
   }
-  if (!FinalizeMacs3FragTreatTracks(workspace, peak_threads)) {
+  if (!finalized_tracks && !FinalizeMacs3FragTreatTracks(workspace, peak_threads)) {
     cleanup_on_fail();
     return fail("FinalizeMacs3FragTreatTracks failed");
   }
@@ -859,11 +912,11 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
                           "from_workspace");
     tk0 = tk1;
   }
-  const bool lambda_ok = params.no_lambda
+  const bool lambda_ok = finalized_tracks || (params.no_lambda
                              ? FinalizeMacs3FragGlobalLambdaTracks(
                                    workspace, peak_threads)
                              : FinalizeMacs3FragLambdaTracks(workspace,
-                                                             peak_threads);
+                                                             peak_threads));
   if (!lambda_ok) {
     cleanup_on_fail();
     return fail("FinalizeMacs3FragLambdaTracks failed");
@@ -928,6 +981,12 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
                             "");
       tk0 = tk1;
     }
+    for (size_t i = 0; i < workspace->pos_array_packed.size(); ++i) {
+      if (workspace->pos_array_packed[i].empty()) continue;
+      workspace->pos_array_positions.resize(workspace->chrom_names.size());
+      workspace->pos_array_positions[i] = workspace->pos_array_packed[i].ToVector();
+      workspace->pos_array_packed[i].clear();
+    }
     if (!RunMacs3FragPpoisNarrowPeaksFromTracks(
             workspace->chrom_names, workspace->ppois_tracks, workspace->treat_tracks,
             workspace->lambda_tracks, threshold_cutoff, params.min_length,
@@ -947,19 +1006,30 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
     std::vector<Macs3BdgTrack> ppois_tracks_all(n_chrom);
     std::vector<char> ok(n_chrom, 1);
     const int threads = NormalizeThreads(peak_threads, n_chrom);
+    const std::vector<size_t> chrom_order = LargestFirstOrder(n_chrom, [&](size_t c) {
+      return workspace->treat_tracks[c].p.size() + workspace->lambda_tracks[c].p.size();
+    });
     StageProfileCollector::Tick t_ppois_start{};
     if (stage_profile) t_ppois_start = StageProfileCollector::Now();
+    // One score cache per pipeline call, shared by all chromosomes/threads
+    // and released when it goes out of scope.
+    std::unique_ptr<Macs3PpoisScoreCache> score_cache(new Macs3PpoisScoreCache(
+        params.score_pseudocount, !params.macs3_float_score_math,
+        EstimateMacs3PpoisPairCount(workspace->treat_tracks,
+                                    workspace->lambda_tracks)));
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(threads > 1)
     for (int64_t ii = 0; ii < static_cast<int64_t>(n_chrom); ++ii) {
-      const size_t i = static_cast<size_t>(ii);
+      const size_t i = chrom_order[static_cast<size_t>(ii)];
       if (!BuildMacs3FragPpoisTrack(workspace->treat_tracks[i],
                                     workspace->lambda_tracks[i],
                                     params.score_pseudocount,
                                     &ppois_tracks_all[i],
-                                    !params.macs3_float_score_math)) {
+                                    !params.macs3_float_score_math,
+                                    score_cache.get())) {
         ok[i] = 0;
       }
     }
+    score_cache.reset();
     if (std::find(ok.begin(), ok.end(), 0) != ok.end()) {
       cleanup_on_fail();
       return fail("chromosome-at-a-time ppois construction failed");
@@ -973,7 +1043,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
     }
     std::map<double, double> pqtable;
     BuildMacs3PqTable(ppois_tracks_all, &pqtable,
-                      params.macs3_float_score_math);
+                      params.macs3_float_score_math, threads);
     StageProfileCollector::Tick t_pqtable_end{};
     if (stage_profile) {
       t_pqtable_end = StageProfileCollector::Now();
@@ -983,7 +1053,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
     }
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(threads > 1)
     for (int64_t ii = 0; ii < static_cast<int64_t>(n_chrom); ++ii) {
-      const size_t i = static_cast<size_t>(ii);
+      const size_t i = chrom_order[static_cast<size_t>(ii)];
       const std::vector<int32_t>* pap =
           (workspace->params.byte_parity_summits &&
            i < workspace->pos_array_positions.size())
@@ -996,7 +1066,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
               params.max_gap, params.score_pseudocount, &rows_by_chrom[i], pap,
               params.macs3_float_score_math,
               qvalue_mode ? &pqtable : nullptr,
-              params.call_summits)) {
+              params.call_summits, i < workspace->pos_array_packed.size() ? &workspace->pos_array_packed[i] : nullptr)) {
         ok[i] = 0;
         continue;
       }

@@ -1,6 +1,7 @@
 #include "rapidmacs/peak_io.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <limits>
@@ -212,27 +214,133 @@ double LogspaceAddMacs3(double logx, double logy) {
   return logy + std::log1p(std::exp(logx - logy));
 }
 
-double LogFactorial(uint32_t n) {
-  static std::vector<double> cache(1, 0.0);  // cache[n] = log(n!)
+// lf[n] = log(n!) built by the running sum used since the first version, and
+// lg[n] = log(n). The tables are immutable once published: growth builds a
+// larger copy under a mutex and swaps the pointer, so readers take no lock and
+// every thread shares one table (values are bit-identical to the earlier
+// mutex-guarded cache and to calling std::log directly). Superseded
+// generations are kept for the life of the process because other threads may
+// still hold them; with doubling growth they total less than the live table,
+// which is O(largest count seen) like the cache it replaces.
+struct LogTables {
+  std::vector<double> lf;
+  std::vector<double> lg;
+};
+
+const LogTables* AcquireLogTables(size_t need_size) {
+  static std::atomic<const LogTables*> live(nullptr);
   static std::mutex mu;
+  static std::vector<std::unique_ptr<LogTables>>* generations =
+      new std::vector<std::unique_ptr<LogTables>>();
+  const LogTables* t = live.load(std::memory_order_acquire);
+  if (t != nullptr && t->lf.size() >= need_size) return t;
   std::lock_guard<std::mutex> lock(mu);
-  while (cache.size() <= n) {
-    const size_t i = cache.size();
-    cache.push_back(cache.back() + std::log(static_cast<double>(i)));
+  t = live.load(std::memory_order_acquire);
+  if (t != nullptr && t->lf.size() >= need_size) return t;
+  const size_t old_size = t == nullptr ? 0 : t->lf.size();
+  const size_t new_size = std::max<size_t>({need_size, old_size * 2, 1024});
+  std::unique_ptr<LogTables> next(new LogTables());
+  next->lf.reserve(new_size);
+  next->lg.reserve(new_size);
+  if (t != nullptr) {
+    next->lf = t->lf;
+    next->lg = t->lg;
+  } else {
+    next->lf.push_back(0.0);
+    next->lg.push_back(0.0);
   }
-  return cache[n];
+  while (next->lf.size() < new_size) {
+    const size_t i = next->lf.size();
+    const double l = std::log(static_cast<double>(i));
+    next->lg.push_back(l);
+    next->lf.push_back(next->lf.back() + l);
+  }
+  live.store(next.get(), std::memory_order_release);
+  generations->push_back(std::move(next));
+  return live.load(std::memory_order_acquire);
+}
+
+// Enclose the original floating-point log-add for every possible partial
+// sum in [lo, hi]. Above the new term, its two summands move in opposite
+// directions. Bound them separately on four subintervals. When only a few
+// doubles remain, evaluate those candidates exactly.
+static void AdvancePoissonBounds(double term, double& lo, double& hi) {
+  if (hi <= term) {
+    lo = term + std::log1p(std::exp(lo - term));
+    hi = term + std::log1p(std::exp(hi - term));
+    return;
+  }
+  double lower = std::numeric_limits<double>::infinity(), upper = -lower;
+  if (hi - lo <= 8 * std::numeric_limits<double>::epsilon() * std::fabs(hi)) {
+    for (double v = lo; ; v = std::nextafter(v, hi)) {
+      const double result = LogspaceAddMacs3(v, term);
+      lower = std::min(lower, result);
+      upper = std::max(upper, result);
+      if (v == hi) break;
+    }
+  } else {
+    double a = lo;
+    double ca = std::log1p(std::exp(-std::fabs(a - term)));
+    for (int j = 1; j <= 4; ++j) {
+      const double b = j == 4 ? hi : lo + (hi - lo) * (0.25 * j);
+      const double cb = std::log1p(std::exp(-std::fabs(b - term)));
+      const double max_c = (a <= term && term <= b) ? std::log1p(1.0) : std::max(ca, cb);
+      lower = std::min(lower, std::max(a, term) + std::min(ca, cb));
+      upper = std::max(upper, std::max(b, term) + max_c);
+      a = b;
+      ca = cb;
+    }
+  }
+  lo = lower;
+  hi = upper;
+}
+
+// During the rising prefix even the sum of all preceding masses is bounded
+// by a geometric series. Advance the mass in exactly the original order.
+// Continue from the shortcut only once the two possible sums agree bitwise.
+static void SkipRisingPoissonTerms(double lam, double ln_lbd, const LogTables*& lt,
+                                   int32_t& m, double& logx, double& residue) {
+  const bool long_prefix = lam >= 32768 && m + 8192.0 < 0.875 * lam;
+  const int32_t limit = static_cast<int32_t>((long_prefix ? 0.9375 : 0.49) * lam);
+  const int32_t cut = long_prefix ? static_cast<int32_t>(0.875 * lam) : limit - 80;
+  if (cut - m < 192) return;
+  lt = AcquireLogTables(size_t(limit) + 1);
+  int32_t i = m;
+  double term = logx;
+  for (; i < cut; ++i) term = term + ln_lbd - lt->lg[i + 1];
+  // For the two cutoffs log(sum / last mass) is at most -log(1 - 0.875)
+  // or -log(1 - 0.49). The slack exceeds rounding at lambda <= 10 million.
+  // Even at the later limit the next log increment exceeds 0.06, far
+  // above the 1e-5 stopping cutoff.
+  double lo = term, hi = term + (long_prefix ? 2.2 : 0.70);
+  const int32_t stop = std::min(limit, cut + 1024);
+  while (i < stop && lo != hi) {
+    term = term + ln_lbd - lt->lg[++i];
+    AdvancePoissonBounds(term, lo, hi);
+  }
+  if (lo == hi) {
+    m = i;
+    logx = term;
+    residue = lo;
+  }
 }
 
 // MACS3.Signal.Prob.log10_poisson_cdf_Q_large_lambda(k, lam) -> log10(upper tail P).
 double Macs3Log10PoissonUpperQ(uint32_t k, double lam) {
   const double ln_lbd = std::log(lam);
   int32_t m = static_cast<int32_t>(k) + 1;
-  const double sum_ln_m = LogFactorial(static_cast<uint32_t>(m));
+  const LogTables* lt = AcquireLogTables(static_cast<size_t>(m) + 1);
+  const double sum_ln_m = lt->lf[static_cast<size_t>(m)];
   double logx = m * ln_lbd - sum_ln_m;
   double residue = logx;
+  if (lam <= 1e7 && m + 272.0 < 0.875 * lam)
+    SkipRisingPoissonTerms(lam, ln_lbd, lt, m, logx, residue);
   while (true) {
     m += 1;
-    const double logy = logx + ln_lbd - std::log(static_cast<double>(m));
+    if (static_cast<size_t>(m) >= lt->lg.size()) {
+      lt = AcquireLogTables(static_cast<size_t>(m) + 1);
+    }
+    const double logy = logx + ln_lbd - lt->lg[static_cast<size_t>(m)];
     const double pre_residue = residue;
     residue = LogspaceAddMacs3(pre_residue, logy);
     if (std::fabs(pre_residue - residue) < 1e-5) {
@@ -572,6 +680,16 @@ void EmitMacs3BdgcmpScoresForChrom(FILE* fp_p, FILE* fp_f, const char* chrom,
 }
 
 }  // namespace
+
+bool WriteBamFoldEnrichmentChrom(FILE* out, const std::string& chrom,
+                                 const std::vector<int32_t>& treatment_end,
+                                 const std::vector<float>& treatment_value,
+                                 const std::vector<int32_t>& background_end,
+                                 const std::vector<float>& background_value, double pseudocount) {
+  EmitMacs3BdgcmpScoresForChrom(nullptr, out, chrom.c_str(), treatment_end, treatment_value,
+                                background_end, background_value, pseudocount);
+  return !ferror(out);
+}
 
 bool WriteFragSpanPileupBedGraph(const std::string& path,
                                  const std::vector<ChromFragments>& by_chrom,

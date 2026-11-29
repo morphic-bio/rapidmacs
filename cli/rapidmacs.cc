@@ -23,6 +23,7 @@
 #include "rapidmacs/bdgpeakcall.h"
 #include "rapidmacs/call_peaks.h"
 #include "rapidmacs/fragment_input.h"
+#include "rapidmacs/bampe_stream.h"
 #include "rapidmacs/fragments.h"
 #include "rapidmacs/macs3_bed_callpeak.h"
 #include "rapidmacs/macs3_frag_peak_pipeline.h"
@@ -61,6 +62,8 @@ void Usage() {
          "  --nomodel --extsize N --shift N --llocal N  BED callpeak options\n"
          "  --nolambda  Use genome-wide background only; skip local-window work\n"
          "  --call-summits  Call multiple subpeak summits (paired-end and BED)\n"
+         "  --treatment-reader CMD / --control-reader CMD  Run CMD with the input path as its "
+         "final argument; read BAM from stdout. Use -t - or -c - for stdin.\n"
          "  --keep-dup {all,N}  Keep all or at most positive N duplicate coordinates\n"
          "                (BAMPE/BEDPE and BED; default: 1). FRAG always keeps all.\n"
          "  --macs-bed-summary PATH  Resolved BED callpeak parameters and projection stats\n"
@@ -74,7 +77,8 @@ void Usage() {
          "PETrackII); recommended for byte-for-byte parity vs macs3 pileup\n"
          "  --no-macs3-frag-summit-parity  Disable byte-identical-summit mode (default ON);\n"
          "                takes a smaller-memory shortcut that diverges from the MACS3 binary on\n"
-         "                ~2% of summit positions at PBMC scale (max ~222 bp; BED3/bdg unaffected)\n"
+         "                ~2% of summit positions at PBMC scale (max ~222 bp; BED3/bdg "
+         "unaffected)\n"
          "  --frag-lambda-bdg  MACS3 `control_lambda` diagnostic (matched control, or "
          "treatment-derived llocal when no control is supplied)\n"
          "  --frag-lambda-effective-genome N  -g size (default 2913022398 = hs GRCh38)\n"
@@ -105,7 +109,8 @@ void Usage() {
          "  --macs3-frag-narrowpeak PATH  Diagnostic narrowPeak (FRAG: ppois+lambda+span;\n"
          "                pileup/lambda/ppois bedGraphs are written automatically if omitted)\n"
          "  --macs3-frag-summits PATH    Summits BED5 (one row per called summit)\n"
-         "  --macs3-frag-ppois-bdg PATH  Override ppois bedGraph for --macs3-frag-* (else --frag-score-ppois-bdg)\n"
+         "  --macs3-frag-ppois-bdg PATH  Override ppois bedGraph for --macs3-frag-* (else "
+         "--frag-score-ppois-bdg)\n"
          "  --bin-width    Bin width in bp (default: 50)\n"
          "  --ext-size     Tn5 extension in bp, symmetric; default 150 (2x75; shiftTAG-like)\n"
          "  --local-window  Half-window in bins for local lambda (default: 200; ~20kb for 50bp)\n"
@@ -115,6 +120,7 @@ void Usage() {
          "  --min-peak-bp   Drop peaks narrower than this width in bp (0 = off)\n"
          "  --min-summit-cuts  Drop peaks whose summit bin count is below this (0 = off)\n"
          "  --profile-stages PATH  Optional stage timing TSV (wall/user/sys/RSS/rows/bytes)\n"
+         "  --peak-score-mode MODE  Streaming peak scorer: auto (default), pairs, or capped-memo\n"
          "  --peak-caller-threads N  Threads for per-chromosome MACS3 FRAG stages (default: 1)\n"
          "  -q|--qvalue Q  MACS3 q-value cutoff (default in chip/cutrun: 0.05)\n"
          "  -p|--pvalue P  MACS3 p-value cutoff\n"
@@ -170,6 +176,59 @@ bool LoadInput(const std::string& format, const std::string& path,
     return ok;
   }
   return false;
+}
+
+// Loads the treatment and, if given, the control. Paired BAMs are loaded
+// together so that their decoding shares the thread budget; other formats are
+// loaded one after the other. Prints the same per-file statistics lines as the
+// single-file reader, treatment first.
+bool LoadTreatmentAndControl(
+    const std::string& format, const std::string& input,
+    const std::string& control,
+    std::vector<chromap::peaks::ChromFragments>* chs,
+    chromap::peaks::FragmentInputStats* treatment_stats,
+    std::vector<chromap::peaks::ChromFragments>* control_chs,
+    chromap::peaks::FragmentInputStats* control_stats, int num_threads,
+    int max_duplicates) {
+  if (format == "BAMPE" && !control.empty()) {
+    std::vector<std::vector<chromap::peaks::ChromFragments>> loaded;
+    std::vector<chromap::peaks::FragmentInputStats> stats;
+    int failed = -1;
+    if (!chromap::peaks::LoadFragmentsFromBampeFiles(
+            {input, control}, &loaded, &stats, num_threads, max_duplicates,
+            nullptr, &failed)) {
+      std::cerr << (failed == 1 ? "Failed to read control: "
+                                : "Failed to read input: ")
+                << (failed == 1 ? control : input) << "\n";
+      return false;
+    }
+    *chs = std::move(loaded[0]);
+    *control_chs = std::move(loaded[1]);
+    *treatment_stats = stats[0];
+    *control_stats = stats[1];
+    for (const auto& st : stats) {
+      std::fprintf(stderr,
+                   "[RapidMACS] BAMPE: %lld fragments parsed, %lld retained, "
+                   "%lld coordinate duplicates removed, %lld records skipped\n",
+                   static_cast<long long>(st.fragments_parsed),
+                   static_cast<long long>(st.fragments_retained),
+                   static_cast<long long>(st.duplicates_removed),
+                   static_cast<long long>(st.records_skipped));
+    }
+    return true;
+  }
+  if (!LoadInput(format, input, chs, treatment_stats, num_threads,
+                 max_duplicates)) {
+    std::cerr << "Failed to read input: " << input << "\n";
+    return false;
+  }
+  if (!control.empty() &&
+      !LoadInput(format, control, control_chs, control_stats, num_threads,
+                 max_duplicates)) {
+    std::cerr << "Failed to read control: " << control << "\n";
+    return false;
+  }
+  return true;
 }
 
 bool ParseKeepDupMax(const std::string& value, int* max_duplicates) {
@@ -307,6 +366,7 @@ bool WriteMacsBedSummary(
 int main(int argc, char** argv) {
   std::string input;
   std::string control;
+  std::string treatment_reader, control_reader;
   std::string input_format = "FRAG";
   std::string input_fragments;
   std::string cells_path;
@@ -391,6 +451,8 @@ int main(int argc, char** argv) {
   int32_t min_peak_bp = 0;
   int64_t min_summit_cuts = 0;
   std::string profile_stages_path;
+  using chromap::peaks::StreamPeakScoreMode;
+  auto stream_score_mode = StreamPeakScoreMode::automatic;
   int peak_caller_threads = 1;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -558,6 +620,12 @@ int main(int argc, char** argv) {
       }
       macs_bed_shift = std::atoi(argv[++i]);
       macs_bed_shift_explicit = true;
+    } else if (a == "--treatment-reader" || a == "--control-reader") {
+      if (i + 1 >= argc) {
+        std::cerr << "Missing BAM reader command\n";
+        return 2;
+      }
+      (a == "--treatment-reader" ? treatment_reader : control_reader) = argv[++i];
     } else if (a == "--keep-dup") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -911,6 +979,19 @@ int main(int argc, char** argv) {
         return 2;
       }
       profile_stages_path = argv[++i];
+    } else if (a == "--peak-score-mode") {
+      if (i + 1 >= argc) {
+        std::cerr << "--peak-score-mode requires auto, pairs, or capped-memo\n";
+        return 1;
+      }
+      const std::string mode = argv[++i];
+      if (mode == "auto") stream_score_mode = StreamPeakScoreMode::automatic;
+      else if (mode == "pairs") stream_score_mode = StreamPeakScoreMode::pairs;
+      else if (mode == "capped-memo") stream_score_mode = StreamPeakScoreMode::capped_memo;
+      else {
+        std::cerr << "Unknown --peak-score-mode " << mode << " (choose auto, pairs, or capped-memo)\n";
+        return 1;
+      }
     } else if (a == "--peak-caller-threads") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -1011,6 +1092,18 @@ int main(int argc, char** argv) {
       !macs_bed_treat_bdg.empty() || !macs_bed_lambda_bdg.empty() ||
       !macs_bed_ppois_bdg.empty();
 
+  const bool need_macs3_frag_np =
+      !macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty();
+  const bool streamed = !macs_bed_surface && input_format == "BAMPE" && need_macs3_frag_np;
+  if ((!treatment_reader.empty() || !control_reader.empty()) &&
+      (!streamed || (!control_reader.empty() && control.empty()))) {
+    std::cerr << "A reader command requires the corresponding BAMPE peak-call input\n";
+    return 2;
+  }
+  if (streamed && input == "-" && control == "-") {
+    std::cerr << "Only one BAM input can use stdin\n";
+    return 2;
+  }
   int max_duplicates = 1;
   if (!macs_bed_surface && input_format == "FRAG") {
     // MACS3's FRAG parser treats the count column as the already-collapsed
@@ -1197,8 +1290,6 @@ int main(int argc, char** argv) {
                  "together.\n";
     return 2;
   }
-  const bool need_macs3_frag_np =
-      !macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty();
   const bool need_fragment_input =
       !out_prefix.empty() || !pileup_bdg.empty() || !frag_span_pileup_bdg.empty() ||
       !frag_lambda_bdg.empty() || !frag_score_ppois_bdg.empty() ||
@@ -1372,13 +1463,6 @@ int main(int argc, char** argv) {
       out_prefix.empty() && pileup_bdg.empty() &&
       frag_score_fe_bdg.empty();
   if (can_iter_macs3_frag) {
-    auto it = macs3::OpenFileFragmentIterator(input);
-    if (!it || !it->Error().empty()) {
-      std::cerr << "Failed to open fragments: " << input;
-      if (it && !it->Error().empty()) std::cerr << ": " << it->Error();
-      std::cerr << "\n";
-      return 1;
-    }
     chromap::peaks::Macs3FragPeakPipelineParams pr;
     pr.threshold_mode = macs3_frag_qvalue_explicit
                             ? chromap::peaks::Macs3FragThresholdMode::kQValue
@@ -1404,6 +1488,7 @@ int main(int argc, char** argv) {
     pr.call_summits = macs_bed_call_summits;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.peak_caller_threads = peak_caller_threads;
+    pr.stream_score_mode = stream_score_mode;
     pr.name_prefix = name_prefix.empty() ? "NA" : name_prefix;
     chromap::peaks::Macs3FragPeakPipelinePaths io;
     io.treat_bdg = frag_span_pileup_bdg;
@@ -1412,11 +1497,29 @@ int main(int argc, char** argv) {
                                                       : frag_score_ppois_bdg;
     std::string err;
     std::string work_dir;
-    // FileFragmentIterator emits chrom-grouped + start-sorted output for
-    // typical Chromap/ARC fragments TSVs, so we try the sweep-line workspace
-    // first (~tens of KB peak memory vs the events-buffer's ~48 B/fragment).
-    // If the input violates sort order, fall back to the events-buffer path
-    // by re-opening the file. Other errors (open / parse / I/O) propagate.
+    // With several threads, read a BGZF file as several pieces. This does not
+    // apply to diagnostic tracks, or when the file cannot be cut or fails a check.
+    bool pieces_ok = false;
+    if (io.treat_bdg.empty() && io.lambda_bdg.empty() && io.ppois_bdg.empty() &&
+        std::getenv("RAPIDMACS_FRAGMENT_SINGLE_STREAM") == nullptr &&
+        chromap::peaks::RunMacs3FragPeakPipelineFromFragmentPieces(
+            input, peak_caller_threads, pr, macs3_frag_narrowpeak_out, macs3_frag_summits_out,
+            &pieces_ok, &err, profile_coll.get())) {
+      if (!pieces_ok) {
+        std::cerr << err << "\n";
+        return 1;
+      }
+      return 0;
+    }
+    auto it = macs3::OpenFileFragmentIterator(input, peak_caller_threads);
+    if (!it || !it->Error().empty()) {
+      std::cerr << "Failed to open fragments: " << input;
+      if (it && !it->Error().empty()) std::cerr << ": " << it->Error();
+      std::cerr << "\n";
+      return 1;
+    }
+    // Consume sorted TSVs directly. Reopen a seekable file for the general
+    // events workspace only after a reported chromosome or start violation.
     if (!chromap::peaks::RunMacs3FragPeakPipelineFromSortedIterator(
             *it, pr, io, macs3_frag_narrowpeak_out, macs3_frag_summits_out, "",
             "", &work_dir, &err, profile_coll.get())) {
@@ -1429,7 +1532,8 @@ int main(int argc, char** argv) {
       }
       const std::string sweep_err = err;
       err.clear();
-      auto fallback = macs3::OpenFileFragmentIterator(input);
+      auto fallback =
+          macs3::OpenFileFragmentIterator(input, peak_caller_threads);
       if (!fallback || !fallback->Error().empty()) {
         std::cerr << "[rapidmacs] sweep failed (" << sweep_err
                   << "); fallback re-open failed";
@@ -1456,43 +1560,64 @@ int main(int argc, char** argv) {
   std::vector<chromap::peaks::ChromFragments> control_chs;
   chromap::peaks::FragmentInputStats treatment_stats;
   chromap::peaks::FragmentInputStats control_stats;
-  if (profile_coll) {
-    const chromap::peaks::StageProfileCollector::Tick t0 =
-        chromap::peaks::StageProfileCollector::Now();
-    if (!LoadInput(input_format, input, &chs, &treatment_stats,
-                   peak_caller_threads, max_duplicates)) {
-      std::cerr << "Failed to read input: " << input << "\n";
+  using chromap::peaks::BamStreamResult;
+  chromap::peaks::BamStreamTracks treatment_counts, control_counts;
+  if (streamed) {
+    const auto start = chromap::peaks::StageProfileCollector::Now();
+    std::string error;
+    chromap::peaks::BamReaderPool pool;
+    auto read_counts = [&](const std::string& path, bool is_control,
+                           chromap::peaks::BamStreamTracks* counts) {
+      chromap::peaks::BamWindowParams windows;
+      windows.pool = &pool;
+      windows.control = is_control;
+      windows.reader_command = is_control ? control_reader : treatment_reader;
+      windows.treatment_local = control.empty() && (!macs_no_lambda || !frag_score_fe_bdg.empty());
+      windows.bin_width = !is_control && !pileup_bdg.empty() ? bin_width : 0;
+      windows.extension = ext_size;
+      windows.summit_parity = macs3_frag_summit_parity;
+      windows.slocal = frag_lambda_slocal;
+      windows.llocal = frag_lambda_llocal;
+      if (is_control && !macs_no_lambda && treatment_counts.stats.fragments_parsed) {
+        const auto& t = treatment_counts.stats;
+        windows.d = int32_t(float(double(t.fragment_bp_parsed) / t.fragments_parsed));
+      }
+      auto result = chromap::peaks::StreamBamTracks(path, peak_caller_threads, max_duplicates,
+                                                    windows, counts, &error);
+      if (result != BamStreamResult::unsorted) return result == BamStreamResult::ok;
+      if (path == "-" || !windows.reader_command.empty()) {
+        error = "BAM records out of coordinate order in non-seekable input " + path;
+        return false;
+      }
+      std::cerr << "[RapidMACS] BAM records out of coordinate order in " << path
+                << "; falling back to collect and sort for this file\n";
+      return chromap::peaks::CountUnsortedBam(path, peak_caller_threads, max_duplicates, windows,
+                                              counts, &error);
+    };
+    if (!read_counts(input, false, &treatment_counts) ||
+        (!control.empty() && !read_counts(control, true, &control_counts))) {
+      std::cerr << error << "\n";
       return 1;
     }
-    if (!control.empty() &&
-        !LoadInput(input_format, control, &control_chs, &control_stats,
-                   peak_caller_threads, max_duplicates)) {
-      std::cerr << "Failed to read control: " << control << "\n";
-      return 1;
-    }
-    const chromap::peaks::StageProfileCollector::Tick t_load_end =
-        chromap::peaks::StageProfileCollector::Now();
-    for (const chromap::peaks::ChromFragments& ch : chs) {
-      profile_frags += static_cast<int64_t>(ch.frags.size());
-    }
-    profile_coll->Record("load_fragments", t0, t_load_end, profile_frags,
-                         static_cast<int64_t>(chs.size()), 0, "");
-    const chromap::peaks::StageProfileCollector::Tick ts =
-        chromap::peaks::StageProfileCollector::Now();
-    profile_coll->Record("sort_fragments_by_chrom", ts, ts, profile_frags,
-                         static_cast<int64_t>(chs.size()), 0,
-                         "included_in_load_fragments;not_timed_separately");
-  } else {
-    if (!LoadInput(input_format, input, &chs, &treatment_stats,
-                   peak_caller_threads, max_duplicates)) {
-      std::cerr << "Failed to read input: " << input << "\n";
-      return 1;
-    }
-    if (!control.empty() &&
-        !LoadInput(input_format, control, &control_chs, &control_stats,
-                   peak_caller_threads, max_duplicates)) {
-      std::cerr << "Failed to read control: " << control << "\n";
-      return 1;
+    treatment_stats = treatment_counts.stats;
+    control_stats = control_counts.stats;
+    profile_frags = treatment_stats.fragments_retained;
+    if (profile_coll)
+      profile_coll->Record("stream_bam_runs", start, chromap::peaks::StageProfileCollector::Now(),
+                           profile_frags, treatment_counts.chroms.size(), 0, "live_integer_runs");
+  }
+  if (!streamed) {
+    const auto start = chromap::peaks::StageProfileCollector::Now();
+    if (!LoadTreatmentAndControl(input_format, input, control, &chs,
+                                 &treatment_stats, &control_chs,
+                                 &control_stats, peak_caller_threads,
+                                 max_duplicates)) return 1;
+    if (profile_coll) {
+      const auto end = chromap::peaks::StageProfileCollector::Now();
+      for (const auto& ch : chs) profile_frags += ch.frags.size();
+      profile_coll->Record("load_fragments", start, end, profile_frags, chs.size(), 0, "");
+      profile_coll->Record("sort_fragments_by_chrom", end, end, profile_frags, chs.size(), 0,
+                           "included_in_load_fragments;not_timed_separately");
     }
   }
   double treatment_fragment_length = 0.0;
@@ -1525,7 +1650,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (!pileup_bdg.empty()) {
-    if (!chromap::peaks::WritePileupBedGraph(pileup_bdg, chs, bin_width, ext_size)) {
+    if (!(streamed ? chromap::peaks::WriteBamBinnedPileup(treatment_counts, pileup_bdg, bin_width)
+                   : chromap::peaks::WritePileupBedGraph(pileup_bdg, chs, bin_width, ext_size))) {
       std::cerr << "Failed to write pileup bedGraph: " << pileup_bdg << "\n";
       return 1;
     }
@@ -1554,6 +1680,7 @@ int main(int argc, char** argv) {
     pr.call_summits = macs_bed_call_summits;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.peak_caller_threads = peak_caller_threads;
+    pr.stream_score_mode = stream_score_mode;
     pr.name_prefix = name_prefix.empty() ? "NA" : name_prefix;
     chromap::peaks::Macs3FragPeakPipelinePaths io;
     io.treat_bdg = frag_span_pileup_bdg;
@@ -1565,10 +1692,46 @@ int main(int argc, char** argv) {
     const bool release_fragments_after_workspace = frag_score_fe_bdg.empty();
     const std::vector<chromap::peaks::ChromFragments>* control_ptr =
         control.empty() ? nullptr : &control_chs;
-    if (!chromap::peaks::RunMacs3FragPeakPipelineFromFragments(
-            &chs, pr, io, macs3_frag_narrowpeak_out, macs3_frag_summits_out, "", "",
-            &work_dir, &err, profile_coll.get(), release_fragments_after_workspace,
-            control_ptr)) {
+    if (streamed && !frag_score_fe_bdg.empty() &&
+        !chromap::peaks::WriteBamFoldEnrichment(treatment_counts, frag_score_fe_bdg,
+                                                frag_lambda_effective_genome, frag_lambda_llocal,
+                                                frag_score_pseudocount)) {
+      std::cerr << "Failed to write MACS3-style FE score bedGraph\n";
+      return 1;
+    }
+    if (streamed && io.treat_bdg.empty() && io.lambda_bdg.empty() && io.ppois_bdg.empty()) {
+      if (!chromap::peaks::CallBamStreamPeaks(
+              &treatment_counts, control.empty() ? nullptr : &control_counts, pr,
+              macs3_frag_narrowpeak_out, macs3_frag_summits_out, profile_coll.get(), &err)) {
+        std::cerr << err << "\n";
+        return 1;
+      }
+    } else if (streamed) {
+      chromap::peaks::Macs3FragPeakWorkspace workspace;
+      const auto start = chromap::peaks::StageProfileCollector::Now();
+      if (!chromap::peaks::BuildBamStreamTracks(treatment_counts,
+              control.empty() ? nullptr : &control_counts, pr, &workspace)) {
+        std::cerr << "Failed to build tracks from BAM coordinate counts\n";
+        return 1;
+      }
+      treatment_counts = chromap::peaks::BamStreamTracks();
+      control_counts = chromap::peaks::BamStreamTracks();
+      if (profile_coll)
+        profile_coll->Record("stream_scale_tracks", start,
+                             chromap::peaks::StageProfileCollector::Now(), profile_frags,
+                             workspace.chrom_names.size(), 0, "treatment_and_background");
+      if (!chromap::peaks::RunMacs3FragPeakPipelineFromWorkspace(&workspace, pr, io,
+              macs3_frag_narrowpeak_out, macs3_frag_summits_out, "", "", &work_dir,
+              &err, profile_coll.get(), true)) {
+        std::cerr << err << "\n";
+        return 1;
+      }
+    } else if (!chromap::peaks::RunMacs3FragPeakPipelineFromFragments(
+                   &chs, pr, io, macs3_frag_narrowpeak_out, macs3_frag_summits_out, "", "",
+                   &work_dir, &err, profile_coll.get(), release_fragments_after_workspace,
+                   control_ptr,
+                   release_fragments_after_workspace && !control.empty() ? &control_chs
+                                                                         : nullptr)) {
       std::cerr << err << "\n";
       return 1;
     }
@@ -1578,7 +1741,7 @@ int main(int argc, char** argv) {
                                                                &nl);
       profile_out_peaks = nl;
     }
-    if (!frag_score_fe_bdg.empty()) {
+    if (!streamed && !frag_score_fe_bdg.empty()) {
       if (!chromap::peaks::WriteFragMacs3BdgcmpScoreBedGraphs(
               "", frag_score_fe_bdg, chs, frag_pileup_max_count, frag_pileup_macs3_uint8,
               frag_lambda_effective_genome, frag_lambda_llocal, frag_score_pseudocount)) {

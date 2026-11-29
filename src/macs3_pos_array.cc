@@ -93,8 +93,13 @@ void BuildMacs3PosArrayPositions(std::vector<int32_t> starts,
     return;
   }
 
-  std::sort(starts.begin(), starts.end());
-  std::sort(ends.begin(), ends.end());
+  // Callers in the FRAG path hand over already-sorted arrays; skip the sort then.
+  if (!std::is_sorted(starts.begin(), starts.end())) {
+    std::sort(starts.begin(), starts.end());
+  }
+  if (!std::is_sorted(ends.begin(), ends.end())) {
+    std::sort(ends.begin(), ends.end());
+  }
 
   // treat_pv positions (PE-mode quick_pileup): walk starts vs ends.
   std::vector<int32_t> treat_pos;
@@ -114,16 +119,26 @@ void BuildMacs3PosArrayPositions(std::vector<int32_t> starts,
   std::vector<int32_t> ctrl_ends;
   ctrl_starts.reserve(2 * n);
   ctrl_ends.reserve(2 * n);
-  for (size_t i = 0; i < n; ++i) {
-    const int32_t s = starts[i];
-    const int32_t e = ends[i];
-    ctrl_starts.push_back(s - half < 0 ? 0 : s - half);
-    ctrl_starts.push_back(e - half < 0 ? 0 : e - half);
-    ctrl_ends.push_back(s + half);
-    ctrl_ends.push_back(e + half);
+  // sorted(a ∪ b) for two sorted inputs shifted by the same constant is the
+  // shift of their merge, and the (monotone) clamp commutes with it.
+  {
+    size_t i = 0, j = 0;
+    while (i < n && j < n) {
+      const int32_t v = starts[i] <= ends[j] ? starts[i++] : ends[j++];
+      ctrl_starts.push_back(v - half < 0 ? 0 : v - half);
+    }
+    while (i < n) { const int32_t v = starts[i++]; ctrl_starts.push_back(v - half < 0 ? 0 : v - half); }
+    while (j < n) { const int32_t v = ends[j++]; ctrl_starts.push_back(v - half < 0 ? 0 : v - half); }
   }
-  std::sort(ctrl_starts.begin(), ctrl_starts.end());
-  std::sort(ctrl_ends.begin(), ctrl_ends.end());
+  {
+    size_t i = 0, j = 0;
+    while (i < n && j < n) {
+      const int32_t v = starts[i] <= ends[j] ? starts[i++] : ends[j++];
+      ctrl_ends.push_back(v + half);
+    }
+    while (i < n) ctrl_ends.push_back(starts[i++] + half);
+    while (j < n) ctrl_ends.push_back(ends[j++] + half);
+  }
 
   std::vector<int32_t> ctrl_pos;
   EmitParallelWalkPositions(ctrl_starts, ctrl_ends, &ctrl_pos);

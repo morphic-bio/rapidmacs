@@ -27,10 +27,12 @@ settings, duplicate policy, and scaling direction. Validation is performed on
 the final CLI products, not only on internal library objects.
 
 RapidMACS is an independent implementation of that behavior, not a port of
-MACS3's Cython sources. It was written clean-room from the published
-algorithmic specification and validated by output comparison; MACS3's source
-was consulted only for the low-level details required to reach byte-for-byte
-equivalence, chiefly the summit tie-break of §8. This distinction matters for
+MACS3's Cython sources. It was designed from the published description of the
+algorithm and validated by output comparison. MACS3's source was read where
+the published description and the output files did not settle the exact
+behaviour that byte-for-byte equivalence requires, chiefly the summit
+tie-break of §8; the README lists the routines concerned under "Relationship
+to MACS3". This distinction matters for
 interpreting the performance results: because the codebase is independent, it
 selects the representations and control flow described in §§4-9, and the
 single-threaded advantage follows from those choices rather than from
@@ -112,9 +114,28 @@ coordinate intervals are collapsed to reproduce MACS3's default
 coordinate deduplication because MACS3 uses the parser-level mean for its
 paired-end `d` window and automatic peak geometry.
 
-htslib BGZF workers are enabled when more than one peak-caller thread is
-requested. Per-chromosome sorting and coordinate deduplication are also
-parallelized.
+With more than one peak-caller thread and a `.bai` or `.csi` index next to a
+BAM, the file is read by reference window instead of as one stream. The
+reference sequences are cut into 4 Mbp windows; each worker thread owns a file
+handle and decodes whole windows serially, and the treatment and control BAMs
+share one queue of windows. A record belongs to the window that contains its
+own leftmost position, so the windows partition the placed records; a read that
+overlaps a boundary is returned by both windows' iterators but accepted by one.
+Because each fragment comes from its read-1 record alone, mates in other windows
+or on other references need no coordination. Unplaced records are read by one
+task from the index's no-coordinate offset. When the last window of a reference
+is done, the worker that finished it sorts and deduplicates that reference, so
+sorting overlaps decoding. The reader checks the number of records seen per
+reference against the index's own mapped and unmapped counters; if they differ
+(stale or foreign index, unsorted input, read error) the result is discarded
+and the file is read sequentially. Without an index, with one thread, or for
+unsorted input, the sequential reader is used (treatment and control then run
+concurrently with the thread budget split by file size). Fragments, their order
+within each reference and all statistics are the same as the sequential
+reader's; this is tested record for record in `test_bampe_indexed`. In the
+sequential reader, htslib BGZF workers are enabled when more than one
+peak-caller thread is requested. Per-chromosome sorting and coordinate
+deduplication are parallelized in both.
 
 ### 3.3 BEDPE
 
@@ -200,15 +221,26 @@ library.
 
 Many runs reuse the same treatment and lambda values. Recalculating the
 Poisson tail for every run is unnecessarily expensive, so each chromosome
-calculation creates a private khash table:
+calculation scores through a flat khash table:
 
 - the key is one 64-bit integer formed from the exact 32-bit floating-point
   bit patterns of `(treatment,lambda)`;
 - the value is the resulting score as a `double`;
 - the flat table is initially sized to one bucket per eight merged input runs;
-- there are no per-entry node allocations, locks, atomics, or cross-thread
-  cache sharing; and
-- the table is destroyed when that chromosome finishes.
+- the pipeline entry points that score whole workspaces share one
+  `Macs3PpoisScoreCache` across chromosomes and threads for the duration of
+  score construction (a score depends only on the pair, the pseudocount and the
+  mode, so sharing cannot change a value). It is a fixed-capacity open-addressing
+  table of at most 8 Mi slots (128 MiB), lock-free (relaxed 64-bit atomics; a
+  reader that sees a slot whose value is not yet published just recomputes),
+  never grows (when full, new pairs are recomputed), and is freed as soon as the
+  per-chromosome scores are built. In front of it each call keeps a small
+  private direct-mapped cache that stays in the CPU cache. A call that is not
+  given a shared cache (or one built for a different pseudocount or mode) falls
+  back to the original call-local flat table;
+- there are no per-entry node allocations and no process-global score state;
+  and
+- the call-local table, when used, is destroyed when that chromosome finishes.
 
 On the full ATAC benchmark, 101,027,560 of 113,684,789 scored runs were cache
 hits (88.87%). Diagnostic counters are selected through
@@ -284,7 +316,8 @@ The khash score cache belongs to the chromosome work item executing on a
 thread. It is not a persistent per-worker or process-global cache.
 
 FRAG decompression/parsing and the genome-wide p-to-q table are serial. BAM
-decompression has independent htslib workers. Consequently, chromosome-level
+decompression has independent htslib workers, or independent window readers when
+the BAM is indexed (Section 3.2). Consequently, chromosome-level
 work is effectively bounded by the roughly 24 large human chromosomes; small
 alternate contigs add tasks but little useful load balance. At high thread
 counts, the final large chromosome and the serial parsing/q-table stages form

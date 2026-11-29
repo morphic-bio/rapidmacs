@@ -1,7 +1,14 @@
 # RapidMACS
 
-A C++ narrow peak caller whose output is byte-identical to MACS3 v3.0.3, and
-3.5–51× faster depending on assay, input format, and thread count.
+RapidMACS is a C++ narrow peak caller. In the published paired-end benchmarks,
+it produced byte-identical peak and summit files and ran 3.5–51× faster than
+MACS3 v3.0.3, depending on the assay, input format, and thread count.
+
+Those benchmarks used RapidMACS v1.0.1. MACS3 v3.1.0, released since, is
+multithreaded and much faster than v3.0.3. RapidMACS v1.1 streams
+coordinate-sorted input without sorting it or keeping an entry per fragment;
+measurements of it against MACS3 v3.1.0 will be published with the revised
+paper.
 
 RapidMACS calls narrow peaks, with or without a matched input or IgG control,
 from fragment, BAMPE, BEDPE, or single-end BED input. It ships both as a
@@ -13,6 +20,12 @@ Identical means literally identical: the same bytes, not the same peaks within
 a tolerance. Anything computed from a RapidMACS peak or summit file returns
 exactly what it would have returned from the MACS3 file, because it is handed
 the same file.
+
+One difference from MACS3 is known, and it comes from a bug in MACS3. On
+fragment files with more than about 8.4 million fragments within 10 kb of one
+position, MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of
+that chromosome, and RapidMACS does not. The
+[v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md) describe it.
 
 ## Scope
 
@@ -26,15 +39,39 @@ replacement for MACS3.
   its own pair of cutoffs and region-linking pass; single-end fragment-size
   model building; every other subcommand.
 
-Workflows that need any of those should keep using MACS3. Nothing prevents both
-from being installed side by side.
+BAMPE, BEDPE, and fragment tables give both ends of each fragment. A
+single-end read identifies one fragment end. In model-based single-end
+calling, MACS3 first estimates the fragment length. Applying that estimate
+to earlier reads requires saving their positions or reading them again.
+RapidMACS accepts single-end BED with a fixed extension length (`--nomodel`
+and `--extsize`).
+
+On coordinate-sorted BAMPE input, the v1.1 peak caller builds pileup and
+background counts as it reads the alignments. It stores runs of constant
+signal and reuses scores for recurring treatment and background values.
 
 ## Building
+
+RapidMACS needs a C++11 compiler with OpenMP, htslib, and zlib.
+
+```sh
+# Debian / Ubuntu
+sudo apt-get install build-essential libhts-dev zlib1g-dev
+
+# macOS (Homebrew). Apple's clang has no OpenMP runtime, so libomp supplies it.
+brew install libomp htslib
+```
 
 ```sh
 git submodule update --init --recursive   # first time only
 make                                       # lib/librapidmacs.a + bin/rapidmacs
 ```
+
+On macOS the Makefile finds libomp and htslib through `brew --prefix`. To
+build with Homebrew GCC instead of Apple's clang, install `gcc` and run
+`make CXX=g++-15` with the version Homebrew installed. Without Homebrew, set
+`OPENMP_CXXFLAGS`, `OPENMP_LDFLAGS`, and `HTSLIB_PREFIX` on the `make` command
+line. The container below needs none of this and runs on Apple silicon.
 
 The build links against system htslib by default. To build and link the pinned
 submodule copy instead:
@@ -76,6 +113,15 @@ bin/rapidmacs -f BEDPE -t fragments.bedpe -q 0.05 \
 `--peak-caller-threads N` processes chromosomes concurrently. Presets are
 applied first and then overridden by any explicit flag, so place `--preset`
 before per-flag overrides.
+
+For streaming peak calls, `--peak-score-mode auto` counts each distinct
+normalized (treatment, background) pair across the genome. It selects the
+capped memo when the count fits the 4,193,280-key budget and every partition
+fits one worker’s share. The worker sizes its khash from the partition’s exact
+count. Larger inputs use checkpoint tasks within chromosomes. Both modes
+compute each distinct score pair once. To override the choice, pass
+`--peak-score-mode pairs` or `--peak-score-mode capped-memo`. The call reports
+the count, selected mode and budget on stderr.
 
 As a library, the entry point is
 `RunMacs3FragPeakPipelineFromSortedIterator`, which pulls fragments one at a
@@ -178,9 +224,19 @@ libraries; `rapidmacs` is the entrypoint, so arguments pass straight through.
 It links Debian's htslib rather than the pinned submodule, which affects BAM
 reading only and not peak output.
 
-Tagged releases publish a multi-arch image (amd64 and arm64) to
-`ghcr.io/morphic-bio/rapidmacs`, alongside per-architecture tarballs of the
-binary, static library, and headers.
+Prebuilt multi-arch images (amd64 and arm64) are on Docker Hub as
+`biodepot/rapidmacs`, so nothing has to be built:
+
+```sh
+docker run --rm -v "$PWD:/data" biodepot/rapidmacs \
+  --preset shiftTAG -f FRAG -t /data/fragments.tsv.gz -g hs -n atac \
+  -p 1e-5 --bdgpeakcall-min-len 200 --bdgpeakcall-max-gap 30 \
+  --macs3-frag-narrowpeak /data/atac.narrowPeak \
+  --macs3-frag-summits /data/atac.summits.bed
+```
+
+Each tagged release also carries per-architecture tarballs of the binary,
+static library, and headers on its GitHub release page.
 
 `--target reproduce` builds a larger image that also carries released MACS3
 v3.0.3 and the `paper/` scripts, so the published comparison can be run inside
@@ -267,6 +323,11 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
+- [docs/RELEASE_NOTES_v1.1.1.md](docs/RELEASE_NOTES_v1.1.1.md) — macOS build,
+  container instructions, and how RapidMACS relates to MACS3.
+- [docs/RELEASE_NOTES_v1.1.0.md](docs/RELEASE_NOTES_v1.1.0.md) — streaming of
+  coordinate-sorted input, the library changes, and a known difference from
+  MACS3 on very deep fragment files.
 - [docs/RELEASE_NOTES_v1.0.2.md](docs/RELEASE_NOTES_v1.0.2.md) — singleton
   BED strands, P-mode summit scores, and capped FRAG counts.
 
@@ -297,19 +358,48 @@ paper/
 Dockerfile          slim runtime image; --target reproduce adds MACS3 3.0.3
 ```
 
+## Relationship to MACS3
+
+RapidMACS is an independent implementation of narrow peak calling as
+`macs3 callpeak` performs it. It contains no MACS3 code, in original or
+translated form.
+
+**How it was developed.** We designed RapidMACS from MACS3's published
+descriptions of the algorithm and checked every stage by comparing peak and
+summit files byte for byte with MACS3 v3.0.3. We chose that route for
+engineering reasons: a design planned on its own terms is not shaped by the
+structure of the existing code, and we can maintain it because we planned it.
+It was not a legal precaution. MACS3 is released under the BSD 3-Clause
+license, which permits reading, using and modifying its source.
+
+**Where we consulted MACS3's source.** Byte-identical output depends on
+details that the published descriptions and the output files do not settle.
+For those we read, and in places instrumented, MACS3 v3.0.3. They include how
+it breaks ties between summit positions and the 32-bit arithmetic of its score
+tables. For v1.1 we also read MACS3 v3.1.0 for two details: the arithmetic by
+which it scales a matched control, and how it divides a peak into pieces
+before taking the summit from the middle one.
+
+Wherever a part of RapidMACS reproduces the behaviour of a particular MACS3
+routine, a comment in our source names that routine. These are the routines
+named:
+
+| MACS3 module | Named in RapidMACS comments | RapidMACS files |
+|---|---|---|
+| `Signal/CallPeakUnit` | `CallerFromAlignments`, `__cal_pvalue_qvalue_table`, `__chrom_pair_treat_ctrl`, `__close_peak_with_subpeaks`, `__close_peak_wo_subpeaks`, `apply_multiple_cutoffs`, `get_pscore` | `include/rapidmacs/bdgpeakcall.h`, `include/rapidmacs/macs3_frag_workspace.h`, `include/rapidmacs/macs3_pos_array.h`, `include/rapidmacs/peak_io.h`, `src/bam_stream_peaks.cc`, `src/bdgpeakcall.cc`, `src/macs3_frag_sweep.cc`, `src/macs3_frag_workspace.cc`, `src/peak_io.cc` |
+| `Signal/PeakDetect` | `__call_peaks_wo_control`, the control-scaling arithmetic of `PeakDetect` | `include/rapidmacs/peak_io.h`, `src/macs3_control_scales.h`, `src/macs3_frag_workspace.cc` |
+| `Signal/PairedEndTrack` | `PETrackI.finalize`, `pileup_a_chromosome`, `pileup_a_chromosome_c`, `PETrackII`, `filter_dup` | `include/rapidmacs/peak_io.h`, `src/macs3_bed_callpeak.cc`, `src/macs3_frag_sweep.cc`, `src/macs3_frag_workspace.cc`, `src/peak_io.cc` |
+| `Signal/Pileup`, `Signal/PileupV2` | `quick_pileup`, `se_all_in_one_pileup`, `over_two_pv_array`, `pileup_PV` | `include/rapidmacs/macs3_pos_array.h`, `src/macs3_frag_workspace.cc`, `src/macs3_pos_array.cc`, `src/peak_io.cc` |
+| `Signal/BedGraph` | `bedGraphTrackI.call_peaks`, `bedGraphTrackI.add_loc`, `make_ScoreTrackII_for_macs` | `include/rapidmacs/bdgpeakcall.h`, `include/rapidmacs/peak_io.h`, `src/bdgpeakcall.cc`, `src/peak_io.cc` |
+| `IO/PeakIO` | `filter_fc` | `include/rapidmacs/macs3_frag_peak_pipeline.h` |
+| `IO/Parser` | `bampe_pe_binary_parse`, `BAMPEParser`, `BEDPEParser` | `cli/rapidmacs.cc`, `src/fragment_input.cc` |
+
 ## License
 
 RapidMACS is distributed under the **MIT** license — see [LICENSE](LICENSE).
 
-RapidMACS is an **independent implementation, not a port**. It was written
-clean-room from MACS3's published algorithmic specification and validated by
-output comparison against MACS3 v3.0.3; no MACS3 code is included, in original
-or translated form. MACS3's source was consulted only for the handful of
-low-level details needed to reach byte-for-byte equivalence, chiefly the
-per-event `pos_array` summit tie-break. That independence is also why RapidMACS
-is faster: a specialized paired-end narrow-peak codebase can pick
-representations a general caller cannot, rather than inheriting MACS3's
-structure at a faster language's speed.
+How RapidMACS relates to MACS3, and where we consulted MACS3's source, is set
+out in [Relationship to MACS3](#relationship-to-macs3) above.
 
 MACS was originally developed in X. Shirley Liu's group and has been maintained
 and extended since by Tao Liu and the MACS3 contributors. This project would not

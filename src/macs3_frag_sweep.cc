@@ -16,6 +16,9 @@ namespace peaks {
 namespace {
 
 float Quantize5Float(double x) {
+  if (x >= 0.0 && x < 1.6e7 && x == static_cast<double>(static_cast<int32_t>(x))) {
+    return static_cast<float>(x);
+  }
   char buf[64];
   std::snprintf(buf, sizeof(buf), "%.5f", x);
   return std::strtof(buf, nullptr);

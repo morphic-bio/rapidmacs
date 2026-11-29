@@ -44,6 +44,21 @@ jobs:
           make test 2>&1 | tee test.log
           grep -q "SKIP: 100K fragments fixture not present" test.log
 
+  macos:
+    name: build (macOS, Apple clang with libomp)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: brew install libomp htslib
+
+      - name: Build
+        run: make -j"$(sysctl -n hw.ncpu)"
+
+      - name: Run it
+        run: bin/rapidmacs --help
+
   documented-examples:
     name: documented examples compile
     runs-on: ubuntu-24.04

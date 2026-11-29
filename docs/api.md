@@ -35,6 +35,11 @@ class FragmentIterator {
   // Fill *out with the next fragment. false at end of stream or on error.
   virtual bool Next(FragmentRecord* out) = 0;
 
+  // Batched Next(): *records points at *count > 0 consecutive records, valid
+  // until the next call. Same sequence as Next(); do not mix the two. The
+  // default implementation gathers records from Next().
+  virtual bool NextBatch(const FragmentRecord** records, size_t* count);
+
   // Stable id -> name map; indices match FragmentRecord::chrom_id.
   virtual const std::vector<std::string>& ChromNames() const = 0;
 
@@ -57,8 +62,17 @@ Two implementations ship:
 std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
     const std::string& path);
 
-// Adapts an in-memory vector. Construction sorts by (chrom_id, start, end),
-// so the result satisfies the sorted-input contract below. Takes ownership.
+// As above, reading with `threads` threads. A BGZF file (the BC extra
+// subfield; what bgzip and Cell Ranger write) is inflated on several threads and
+// its lines parsed in parallel batches, delivered in file order, so records,
+// chromosome ids and the first error with its line number are identical to the
+// serial iterator. A plain-text or single-stream gzip file is read serially.
+std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
+    const std::string& path, int threads);
+
+// Adapts an in-memory vector. Returns the records in the order given; it does
+// not sort them. For the sorted-input contract below the caller supplies them
+// grouped by chromosome and in nondecreasing start order. Takes ownership.
 // chrom_names must cover every chrom_id present.
 std::unique_ptr<FragmentIterator> WrapVectorFragmentIterator(
     std::vector<FragmentRecord> fragments,
@@ -124,10 +138,17 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
     StageProfileCollector* stage_profile = nullptr);
 ```
 
-Streams straight into the sweep-line workspace, building the treatment and
-background tracks incrementally. Peak memory is bounded by the fragments
-spanning the current position — tens of kilobytes — rather than by the size of
-the input.
+Consumes the fragments as they arrive. Each one waits in a ring indexed by
+genomic position until the stream has passed it, and the treatment and
+background tracks are updated as it leaves. No per-fragment array is kept:
+memory is set by the tracks, held as compact runs, not by the number of
+fragments. On the 53 million fragments of the benchmark dataset the whole call
+peaks at about 0.9 GiB at one thread.
+
+Up to v1.0.2 this entry point read every fragment into memory before building
+the tracks, although those releases described it as streaming into a
+sweep-line workspace with memory bounded by the fragments spanning the current
+position.
 
 **It requires chrom-grouped, start-sorted input**: `chrom_id` non-decreasing
 across calls, and `start` non-decreasing within each `chrom_id`. Fragments
@@ -159,15 +180,29 @@ bool RunMacs3FragPeakPipelineFromFragments(
     std::string* error_message,
     StageProfileCollector* stage_profile = nullptr,
     bool release_fragments_after_workspace = true,
-    const std::vector<ChromFragments>* control_by_chrom = nullptr);
+    const std::vector<ChromFragments>* control_by_chrom = nullptr,
+    std::vector<ChromFragments>* consumable_control = nullptr);
 ```
 
 `release_fragments_after_workspace` frees the input once the workspace is
-built, which matters at scale.
+built, which matters at scale. If `consumable_control` is non-null it must be
+the same vector as `control_by_chrom`; each control chromosome is then released
+as soon as its lambda track is built, and the caller must not read it
+afterwards.
 
 To fill those vectors from files, [`rapidmacs/fragment_input.h`](../include/rapidmacs/fragment_input.h)
 provides `LoadFragmentsFromTsv`, `LoadFragmentsFromBampe`, and
 `LoadFragmentsFromBedpe`, each reporting a `FragmentInputStats`.
+
+`LoadFragmentsFromBampeFiles` loads several BAMPE files in one call (for
+example treatment and control) with the results and statistics that
+`LoadFragmentsFromBampe` gives for each file. With more than one thread,
+coordinate-sorted BAMs that have a `.bai` or `.csi` index are read by reference
+window on independent readers, and files without an index are read
+sequentially and concurrently with the thread budget split by file size.
+`BampeReadOptions` sets the window size (default 4 Mbp, or
+`RAPIDMACS_BAM_REGION_BP`) and can force the sequential reader (or set
+`RAPIDMACS_BAM_SEQUENTIAL=1`).
 
 ### `RunMacs3FragPeakPipelineFromWorkspace`
 

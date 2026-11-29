@@ -145,3 +145,21 @@ MACS3=/path/to/macs3 UPDATE_GOLDENS=1 tests/run_frag_max_count_parity.sh
 The CLI smoke compares both complete files. `test_frag_max_count.cc` also
 compares those goldens through the in-memory fragment pipeline, event iterator,
 sorted iterator/batch merge, and direct sweep workspace, using two threads.
+
+## Summit on a plateau: `summit_plateau_boundary.fragments.tsv`
+
+A made-up fragment file, not real data: 3,555 fragments on `chr1`, in 120
+units of 10 kb. Each unit has 12 identical fragments at its centre, 8 more
+within 60 bp of them, and 7 to 12 fragments elsewhere, most near its edges.
+With an effective genome size of 1,185,001 a background-window count of 60 is
+about one part in two million above the genome-wide value, so the background
+takes a step that small inside several plateaus of equal pileup.
+`tests/golden/summit_plateau_boundary/` holds the output of MACS3 3.1.0:
+
+```bash
+macs3 callpeak -f FRAG -t summit_plateau_boundary.fragments.tsv -g 1185001 \
+  -p 1e-5 --min-length 200 --max-gap 30 -n t
+```
+
+`tests/unit/test_summit_plateau_boundary.cc` compares the library's output
+under the 3.0.5+ summit rule with those files.

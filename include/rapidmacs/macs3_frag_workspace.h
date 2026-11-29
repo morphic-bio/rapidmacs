@@ -1,13 +1,16 @@
 #ifndef CHROMAP_PEAK_CALLER_MACS3_FRAG_WORKSPACE_H_
 #define CHROMAP_PEAK_CALLER_MACS3_FRAG_WORKSPACE_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "rapidmacs/fragment_input.h"
 #include "rapidmacs/macs3_bdg_track.h"
+#include "rapidmacs/macs3_packed_positions.h"
 
 namespace chromap {
 namespace peaks {
@@ -86,6 +89,10 @@ struct Macs3FragPeakWorkspace {
   // to split tied summit plateaus at the same per-event boundaries
   // MACS3 sees, recovering byte-identical summit positions.
   std::vector<std::vector<int32_t>> pos_array_positions;
+  // Controlled calling stores the same positions here instead, one byte per
+  // position (see Macs3PackedPositions); pos_array_positions is then empty.
+  // A chromosome has its positions in exactly one of the two.
+  std::vector<Macs3PackedPositions> pos_array_packed;
   // Transient capture buffers for the events-workspace path (sweep
   // workspace populates pos_array_positions directly). Filled by
   // AddMacs3FragWorkspaceFragment when byte_parity_summits is on, and
@@ -115,7 +122,7 @@ bool EnsureMacs3FragWorkspaceChromCapacity(Macs3FragPeakWorkspace* workspace,
 bool BuildMacs3FragWorkspaceFromFragments(
     const std::vector<ChromFragments>& by_chrom,
     const Macs3FragWorkspaceParams& params,
-    Macs3FragPeakWorkspace* workspace);
+    Macs3FragPeakWorkspace* workspace, int num_threads = 1);
 
 // Build the finalized treatment and treatment-derived local-lambda tracks
 // directly from chromosome-grouped, start-sorted fragments.  Unlike the
@@ -157,6 +164,14 @@ bool FinalizeMacs3FragLambdaTracksWithControl(
     const std::vector<ChromFragments>& control_by_chrom,
     const Macs3FragControlParams& control_params,
     int num_threads = 1);
+// As above, but the control fragments are consumed: each chromosome's vector is
+// released as soon as its lambda track has been built, and the rest on return
+// (also on failure after the lambda stage has begun). Lowers peak memory.
+bool FinalizeMacs3FragLambdaTracksWithControl(
+    Macs3FragPeakWorkspace* workspace,
+    std::vector<ChromFragments>* control_by_chrom,
+    const Macs3FragControlParams& control_params,
+    int num_threads = 1);
 bool FinalizeMacs3FragPpoisTracks(Macs3FragPeakWorkspace* workspace,
                                    int num_threads = 1,
                                    bool quantize_values = true);
@@ -166,10 +181,50 @@ bool FinalizeMacs3FragPpoisTracks(Macs3FragPeakWorkspace* workspace,
 bool FinalizeMacs3FragPosArrayPositions(Macs3FragPeakWorkspace* workspace,
                                         int num_threads = 1);
 
+// Memo of the Poisson score for a (treatment depth, lambda) pair. The score is
+// a pure function of the pair, the pseudocount and the quantization mode, so
+// one cache can be shared by every chromosome and every thread of one pipeline
+// call. Thread-safe and lock-free; the table is allocated once, never grows
+// (when it is full, further pairs are simply recomputed) and is freed when the
+// object is destroyed. It holds no global state: construct one per pipeline
+// call. A cache is bound to the (pseudocount, quantize_values) it was built
+// for; BuildMacs3FragPpoisTrack ignores it for any other combination.
+class Macs3PpoisScoreCache {
+ public:
+  // expected_entries is the anticipated number of distinct pairs; the table
+  // holds about twice that many slots, within [4 Ki, 8 Mi] slots (at most
+  // 128 MiB, reserved lazily by the allocator).
+  Macs3PpoisScoreCache(double pseudocount, bool quantize_values,
+                       size_t expected_entries);
+  ~Macs3PpoisScoreCache();
+  Macs3PpoisScoreCache(const Macs3PpoisScoreCache&) = delete;
+  Macs3PpoisScoreCache& operator=(const Macs3PpoisScoreCache&) = delete;
+
+  bool Find(uint64_t key, double* score) const;
+  void Insert(uint64_t key, double score);
+  bool Full() const;
+  struct Impl;
+
+ private:
+  friend bool BuildMacs3FragPpoisTrack(const Macs3BdgTrack&,
+                                       const Macs3BdgTrack&, double,
+                                       Macs3BdgTrack*, bool,
+                                       Macs3PpoisScoreCache*);
+  std::unique_ptr<Impl> impl_;
+};
+
+// Anticipated distinct (treatment, lambda) pairs for sizing the cache (about
+// one per eight merged runs on full ATAC data).
+size_t EstimateMacs3PpoisPairCount(const std::vector<Macs3BdgTrack>& treat,
+                                   const std::vector<Macs3BdgTrack>& lambda);
+
+// `shared_cache` is optional. When null, or when it was built for a different
+// pseudocount or mode, a call-local cache is used (the original behavior).
 bool BuildMacs3FragPpoisTrack(const Macs3BdgTrack& treat,
                               const Macs3BdgTrack& lambda,
                               double pseudocount, Macs3BdgTrack* out,
-                              bool quantize_values = true);
+                              bool quantize_values = true,
+                              Macs3PpoisScoreCache* shared_cache = nullptr);
 
 // Realigns a (scaled) ctrl track to the treat track's breakpoints and
 // emits the final per-chrom lambda track. Used by both the events-based

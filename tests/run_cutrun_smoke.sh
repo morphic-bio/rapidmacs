@@ -23,3 +23,15 @@ cmp "${WORK}/candidate_with_ppois.summits.bed" \
   "${GOLDEN_DIR}/${NAME}_summits.bed"
 awk 'NF != 4 { bad=1 } END { exit bad }' "${WORK}/candidate.ppois.bdg"
 echo "PASS: cutrun diagnostic ppois export is observational"
+
+for mode in auto pairs capped-memo; do
+  "${CLI}" --preset "${PRESET}" -f BAMPE -t "${TREATMENT}" -c "${CONTROL}" \
+    -g hs -q 0.05 -n "${NAME}" --peak-score-mode "$mode" --peak-caller-threads 4 \
+    --out-prefix "${WORK}/$mode" --profile-stages "${WORK}/$mode.tsv" 2>"${WORK}/$mode.log"
+  cmp "${WORK}/$mode.narrowPeak" "${GOLDEN_DIR}/${NAME}_peaks.narrowPeak"
+  cmp "${WORK}/$mode.summits.bed" "${GOLDEN_DIR}/${NAME}_summits.bed"
+  selected=$mode
+  if [[ $mode == auto ]]; then selected=capped-memo; fi
+  grep -q "score_mode_requested=$mode score_mode_selected=$selected " "${WORK}/$mode.log"
+done
+echo "PASS: automatic and explicit streaming score modes match the CUT&RUN goldens"

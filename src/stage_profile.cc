@@ -143,7 +143,12 @@ void StageProfileCollector::Record(const std::string& stage, const Tick& t0,
   const std::chrono::duration<double> wd = t1.wall - t0.wall;
   const double user = RusageUserSec(t1.ru) - RusageUserSec(t0.ru);
   const double sys = RusageSysSec(t1.ru) - RusageSysSec(t0.ru);
+  // getrusage reports ru_maxrss in kilobytes on Linux and in bytes on macOS.
+#ifdef __APPLE__
+  const int64_t rss = static_cast<int64_t>(t1.ru.ru_maxrss) / 1024;
+#else
   const int64_t rss = static_cast<int64_t>(t1.ru.ru_maxrss);
+#endif
   WriteRow(stage, wd.count(), user, sys, rss, input_rows, output_rows, output_bytes,
            notes);
 }

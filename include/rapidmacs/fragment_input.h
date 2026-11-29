@@ -2,8 +2,11 @@
 #define CHROMAP_PEAK_CALLER_FRAGMENT_INPUT_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "rapidmacs/fragments.h"
 
 namespace chromap {
 namespace peaks {
@@ -59,6 +62,35 @@ bool LoadFragmentsFromBampe(
     FragmentInputStats* stats = nullptr, int num_threads = 1,
     int max_duplicates = 1);
 
+// Options for LoadFragmentsFromBampeFiles. All fields are optional; the
+// defaults are what the CLI uses.
+struct BampeReadOptions {
+  // Reference window size, in bp, for the index-driven reader. 0 selects the
+  // default (4 Mbp) or the RAPIDMACS_BAM_REGION_BP environment variable.
+  int64_t region_bp = 0;
+  // false forces the sequential reader (also RAPIDMACS_BAM_SEQUENTIAL=1).
+  bool allow_indexed = true;
+  // If non-null, resized to the number of files and set to 1 for each file
+  // that was read through its index.
+  std::vector<char>* used_index_out = nullptr;
+};
+
+// Loads several BAMPE files at once with the same per-file semantics and
+// results as LoadFragmentsFromBampe. With num_threads > 1, coordinate-sorted
+// files that have a .bai/.csi index are decoded by region on num_threads
+// independent readers (one shared work queue across all such files); other
+// files are read sequentially, concurrently, with the thread budget split by
+// file size. Results (fragments, per-chromosome order, statistics) are
+// identical to the sequential reader's. On failure returns false and sets
+// *failed_index (if non-null) to the first file that could not be read.
+// Does not print the per-file statistics line.
+bool LoadFragmentsFromBampeFiles(
+    const std::vector<std::string>& paths,
+    std::vector<std::vector<ChromFragments>>* by_chrom,
+    std::vector<FragmentInputStats>* stats, int num_threads,
+    int max_duplicates = 1, const BampeReadOptions* options = nullptr,
+    int* failed_index = nullptr);
+
 // MACS3 BEDPE is a three-column fragment file (chrom, start, end). For
 // interoperability this reader also accepts standard six-column BEDPE mate
 // intervals when both mates are on the same chromosome. Applies the same
@@ -66,6 +98,33 @@ bool LoadFragmentsFromBampe(
 bool LoadFragmentsFromBedpe(
     const std::string& path, std::vector<ChromFragments>* by_chrom,
     FragmentInputStats* stats = nullptr, int max_duplicates = 1);
+
+// Pull-style reader for a coordinate-sorted BAMPE file: yields the accepted
+// fragments in (start, end) order, chromosome by chromosome (chrom_id is the
+// BAM reference id), with the coordinate duplicate cap already applied, while
+// holding only the fragments that are still waiting to be ordered (a window
+// of about 4 kb behind the read pointer). No comparison sort, no whole-file
+// buffer. Works on any stream htslib can open sequentially.
+//
+// It cannot order every input: a fragment longer than the window, an input
+// whose records are not coordinate-sorted, or a reference that reappears makes
+// Next() return false with OrderViolation() true (and Error() set); callers
+// then fall back to collect-and-sort. `max_duplicates` is -1 (keep all) or
+// >= 1; 0 is rejected. FragmentRecord::count is always 1. With threads > 1
+// BGZF blocks are inflated on threads - 1 helper threads.
+class BampeOrderedIterator : public macs3::FragmentIterator {
+ public:
+  virtual const FragmentInputStats& Stats() const = 0;
+  // Reference lengths by chrom_id (0 when the header's length does not fit).
+  virtual const std::vector<int32_t>& ChromLengths() const = 0;
+  virtual bool OrderViolation() const = 0;
+  // Largest number of fragments waiting to be ordered at one time.
+  virtual size_t MaxWaiting() const = 0;
+};
+
+// Returns null if the file cannot be opened or its header read.
+std::unique_ptr<BampeOrderedIterator> OpenBampeOrderedIterator(
+    const std::string& path, int max_duplicates, int threads = 1);
 
 }  // namespace peaks
 }  // namespace chromap

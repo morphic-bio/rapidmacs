@@ -1,6 +1,8 @@
 #include "rapidmacs/bdgpeakcall.h"
 
 #include "rapidmacs/call_peaks.h"
+#include "float_bp_table.h"
+#include "macs3_q_rank.h"
 #include "rapidmacs/peak_io.h"
 #include "rapidmacs/stage_profile.h"
 
@@ -18,6 +20,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <omp.h>
 
 namespace chromap {
 namespace peaks {
@@ -275,6 +279,82 @@ float BdgValueAtOrZero(const Macs3BdgTrack& tr, int32_t pos) {
   const int32_t left = (j == 0) ? 0 : tr.p[j - 1];
   return (pos >= left) ? tr.v[j] : 0.f;
 }
+
+// First index i >= from' with v[i] > value (std::upper_bound over the whole
+// vector, when the answer is known to be at or after `from`; otherwise falls
+// back to a full bisection), found by galloping forward from `from`.
+size_t GallopUpperBound(const std::vector<int32_t>& v, size_t from,
+                        int32_t value) {
+  const size_t n = v.size();
+  if (from > n || (from > 0 && v[from - 1] > value)) {
+    return static_cast<size_t>(std::upper_bound(v.begin(), v.end(), value) -
+                               v.begin());
+  }
+  if (from == n || v[from] > value) return from;
+  size_t step = 1;
+  size_t k = from;  // v[k] <= value
+  while (k + step < n && v[k + step] <= value) {
+    k += step;
+    step <<= 1;
+  }
+  const size_t hi = std::min(n, k + step + 1);
+  return static_cast<size_t>(
+      std::upper_bound(v.begin() + k + 1, v.begin() + hi, value) - v.begin());
+}
+
+// std::lower_bound over the whole vector, given that the answer is at or after
+// `from` (a valid lower bound on it); galloping forward from `from`.
+size_t GallopLowerBound(const std::vector<int32_t>& v, size_t from,
+                        int32_t value) {
+  const size_t n = v.size();
+  if (from >= n || v[from] >= value) return from;
+  size_t step = 1;
+  size_t k = from;  // v[k] < value
+  while (k + step < n && v[k + step] < value) {
+    k += step;
+    step <<= 1;
+  }
+  const size_t hi = std::min(n, k + step + 1);
+  return static_cast<size_t>(
+      std::lower_bound(v.begin() + k + 1, v.begin() + hi, value) - v.begin());
+}
+
+// BdgValueAtOrZero for a sequence of mostly ascending queries: remembers where
+// the last query landed and gallops forward from there, so the many chunks of
+// one region cost a few steps each instead of a binary search over the whole
+// track. Any query (including a lower one) returns exactly what
+// BdgValueAtOrZero returns.
+class BdgCursor {
+ public:
+  explicit BdgCursor(const Macs3BdgTrack& tr) : tr_(tr), j_(0) {}
+  float ValueAtOrZero(int32_t pos) {
+    const size_t n = tr_.p.size();
+    if (n == 0 || tr_.v.size() != n) return 0.f;
+    const int32_t* p = tr_.p.data();
+    size_t lo = 0;
+    if (j_ > 0 && j_ <= n && p[j_ - 1] <= pos) lo = j_;  // answer is >= j_
+    // First index in [lo, n) with p[idx] > pos, found by galloping from lo.
+    size_t j = lo;
+    if (j < n && p[j] <= pos) {
+      size_t step = 1;
+      size_t k = j;  // invariant: p[k] <= pos
+      while (k + step < n && p[k + step] <= pos) {
+        k += step;
+        step <<= 1;
+      }
+      const size_t hi = std::min(n, k + step + 1);
+      j = static_cast<size_t>(std::upper_bound(p + k + 1, p + hi, pos) - p);
+    }
+    j_ = j;
+    if (j == n) return 0.f;
+    const int32_t left = (j == 0) ? 0 : p[j - 1];
+    return (pos >= left) ? tr_.v[j] : 0.f;
+  }
+
+ private:
+  const Macs3BdgTrack& tr_;
+  size_t j_;
+};
 
 // Same as CallPeaksOnTrack, but also records each above-cutoff segment as a PpoisMergePiece
 // (genomic [start, end) from bdg, value = ppois for that run).
@@ -761,7 +841,8 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
     const std::vector<int32_t>* pos_array_positions,
     bool macs3_float_peak_scores,
     const std::map<double, double>* region_p_to_q,
-    bool call_summits) {
+    bool call_summits,
+    const Macs3PackedPositions* packed_positions, bool saved_summit_scores = false) {
   if (rows == nullptr || min_length < 1 || max_gap < 0 ||
       threshold_score.p.size() != threshold_score.v.size() ||
       ppois.p.size() != ppois.v.size() || treat.p.size() != treat.v.size() ||
@@ -779,8 +860,16 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
   // its interior positions before the median tie-pick, recovering the
   // same per-event chunking MACS3 callpeak's peak_content sees and
   // producing byte-identical summit positions vs the MACS3 binary.
-  const bool have_pap = (pos_array_positions != nullptr &&
-                         !pos_array_positions->empty());
+  Macs3PackedPositions::Cursor packed_cursor;
+  size_t pap_hint = 0;
+  BdgCursor score_cursor(ppois);
+  BdgCursor treat_cursor(treat);
+  BdgCursor lambda_cursor(lambda);
+  const bool have_packed =
+      packed_positions != nullptr && !packed_positions->empty();
+  const bool have_pap =
+      have_packed ||
+      (pos_array_positions != nullptr && !pos_array_positions->empty());
   for (const PpoisMergedRegion& r : regs) {
     if (r.pieces.empty()) {
       continue;
@@ -791,8 +880,8 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       Macs3SummitChunk chunk;
       chunk.start = s;
       chunk.end = e;
-      chunk.treat = BdgValueAtOrZero(treat, s);
-      chunk.control = BdgValueAtOrZero(lambda, s);
+      chunk.treat = treat_cursor.ValueAtOrZero(s);
+      chunk.control = lambda_cursor.ValueAtOrZero(s);
       chunks.push_back(chunk);
     };
     for (size_t i = 0; i < r.pieces.size(); ++i) {
@@ -813,15 +902,26 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       // score). MACS3 evaluates the summit pileup for every such chunk, so
       // re-evaluate treatment after each split instead of inheriting the
       // value at the beginning of the score run.
-      auto lo = std::upper_bound(pos_array_positions->begin(),
-                                 pos_array_positions->end(), pc.start);
-      auto hi = std::lower_bound(pos_array_positions->begin(),
-                                 pos_array_positions->end(), pc.end);
       int32_t cur = pc.start;
-      for (auto it = lo; it != hi; ++it) {
-        const int32_t p = *it;
-        add_chunk(cur, p);
-        cur = p;
+      if (have_packed) {
+        packed_positions->ForEachBetween(pc.start, pc.end, [&](int32_t p) {
+          add_chunk(cur, p);
+          cur = p;
+        }, &packed_cursor);
+      } else {
+        // Pieces ascend, so each search starts from where the last one ended
+        // (galloping), instead of bisecting the whole genome-scale array.
+        const std::vector<int32_t>& pa = *pos_array_positions;
+        const size_t lo_i = GallopUpperBound(pa, pap_hint, pc.start);
+        const size_t hi_i = GallopLowerBound(pa, lo_i, pc.end);
+        pap_hint = hi_i;
+        auto lo = pa.begin() + lo_i;
+        auto hi = pa.begin() + hi_i;
+        for (auto it = lo; it != hi; ++it) {
+          const int32_t p = *it;
+          add_chunk(cur, p);
+          cur = p;
+        }
       }
       add_chunk(cur, pc.end);
     }
@@ -840,10 +940,11 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       const double raw_fc = (static_cast<double>(chunk.treat) + 1.0) /
                             (static_cast<double>(chunk.control) + 1.0);
       row.fc = macs3_float_peak_scores ? static_cast<float>(raw_fc) : raw_fc;
-      row.p_mlog = Macs3BdgcmpPpoisNegLog10P(
-          chunk.treat, chunk.control, pseudocount);
-      if (macs3_float_peak_scores) {
-        row.p_mlog = static_cast<float>(row.p_mlog);
+      if (saved_summit_scores) {
+        row.p_mlog = score_cursor.ValueAtOrZero(chunk.start);
+      } else {
+        row.p_mlog = Macs3BdgcmpPpoisNegLog10P(chunk.treat, chunk.control, pseudocount);
+        if (macs3_float_peak_scores) row.p_mlog = static_cast<float>(row.p_mlog);
       }
       row.q_mlog = 0.0;
       rows->push_back(std::move(row));
@@ -948,11 +1049,22 @@ bool CollectMacs3FragNarrowPeakRowsFromTracks(
     const std::vector<int32_t>* pos_array_positions,
     bool macs3_float_peak_scores,
     const std::map<double, double>* region_p_to_q,
-    bool call_summits) {
+    bool call_summits,
+    const Macs3PackedPositions* packed_positions) {
   return CollectMacs3FragNarrowPeakRowsImpl(
       chrom_name, ppois, ppois, treat, lambda, cutoff, min_length, max_gap,
       pseudocount, rows, pos_array_positions, macs3_float_peak_scores,
-      region_p_to_q, call_summits);
+      region_p_to_q, call_summits, packed_positions);
+}
+
+bool CollectMacs3FragNarrowPeakRowsFromSavedScores(
+    const std::string& chrom_name, const Macs3BdgTrack& ppois,
+    const Macs3BdgTrack& treat, const Macs3BdgTrack& lambda, float cutoff,
+    int32_t min_length, int32_t max_gap, std::vector<Macs3FragNarrowPeakRow>* rows,
+    const std::vector<int32_t>* pos_array_positions, bool call_summits) {
+  return CollectMacs3FragNarrowPeakRowsImpl(
+      chrom_name, ppois, ppois, treat, lambda, cutoff, min_length, max_gap, 0.,
+      rows, pos_array_positions, true, nullptr, call_summits, nullptr, true);
 }
 
 bool CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
@@ -967,7 +1079,8 @@ bool CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
   return CollectMacs3FragNarrowPeakRowsImpl(
       chrom_name, threshold_score, ppois, treat, lambda, cutoff, min_length,
       max_gap, pseudocount, rows, pos_array_positions,
-      macs3_float_peak_scores, /*region_p_to_q=*/nullptr, call_summits);
+      macs3_float_peak_scores, /*region_p_to_q=*/nullptr, call_summits,
+      /*packed_positions=*/nullptr);
 }
 
 // Build a MACS3-style pqtable: for each unique pscore (-log10 p) value v
@@ -980,10 +1093,55 @@ bool CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
 // The bp count per segment is (end - start) signed, including any pre-zero
 // virtual offsets MACS3 emits for chromosomes shorter than its lambda
 // half-window (matches MACS3 behavior, even though it is mildly weird).
+namespace {
+
+// Sorts (float32 bits, count) pairs by decreasing float value with an LSD
+// radix sort; keys are unique, so the order is fully determined.
+void RadixSortByFloatDescending(
+    std::vector<std::pair<uint32_t, int64_t>>* items) {
+  const size_t n = items->size();
+  if (n < 2) return;
+  auto ordered = [](uint32_t b) {  // monotone map from float bits to uint32
+    return (b & 0x80000000u) ? ~b : (b ^ 0x80000000u);
+  };
+  std::vector<std::pair<uint32_t, int64_t>> tmp(n);
+  std::vector<std::pair<uint32_t, int64_t>>* src = items;
+  std::vector<std::pair<uint32_t, int64_t>>* dst = &tmp;
+  for (int shift = 0; shift < 33; shift += 11) {
+    std::vector<size_t> count(2049, 0);
+    for (size_t i = 0; i < n; ++i) {
+      ++count[((ordered((*src)[i].first) >> shift) & 2047u) + 1];
+    }
+    for (size_t b = 0; b < 2048; ++b) count[b + 1] += count[b];
+    for (size_t i = 0; i < n; ++i) {
+      (*dst)[count[(ordered((*src)[i].first) >> shift) & 2047u]++] = (*src)[i];
+    }
+    std::swap(src, dst);
+  }
+  if (src != items) items->swap(*src);
+  std::reverse(items->begin(), items->end());
+}
+
+inline uint32_t PscoreKeyBits(float v) {
+  if (v == 0.0f) return 0u;  // fold -0.0 into +0.0 (equal as double keys)
+  uint32_t b; std::memcpy(&b, &v, sizeof(b)); return b;
+}
+
+}  // namespace
+
+static void RankMacs3Pscores(const std::vector<std::pair<double, int64_t>>& unique_v, int64_t N,
+                             bool float_math, std::map<double, double>* p_to_q) {
+  if (N <= 0) return;
+  Macs3QRank rank(N, float_math);
+  auto hint = p_to_q->begin();
+  for (const auto& stat : unique_v)
+    hint = p_to_q->emplace_hint(hint, stat.first, rank.Add(stat.first, stat.second));
+}
+
 void BuildMacs3PqTable(
     const std::vector<Macs3BdgTrack>& ppois_tracks,
     std::map<double, double>* p_to_q,
-    bool macs3_float_math) {
+    bool macs3_float_math, int threads) {
   if (p_to_q == nullptr) return;
   p_to_q->clear();
   size_t segment_count = 0;
@@ -991,73 +1149,103 @@ void BuildMacs3PqTable(
     segment_count += std::min(tr.p.size(), tr.v.size());
   }
   std::unordered_map<double, int64_t> pscore_stat;
-  // Segment count can be tens of millions while unique score count is only a
-  // few million. Reserving for every segment inflated the bucket array by
-  // hundreds of MB on full ATAC data; cap the eager reservation and let the
-  // table grow only when the unique-key count actually requires it.
-  const size_t reserve_cap = static_cast<size_t>(1) << 22;
-  pscore_stat.reserve(std::min(segment_count, reserve_cap));
-  for (const Macs3BdgTrack& tr : ppois_tracks) {
-    int32_t prev = 0;
-    for (size_t i = 0; i < tr.p.size() && i < tr.v.size(); ++i) {
-      const int64_t bp = static_cast<int64_t>(tr.p[i]) - static_cast<int64_t>(prev);
-      // CallPeakUnit stores get_pscore() in a C float and uses that float
-      // directly as the pscore_stat key.  Keep the historical round-5 keys
-      // for explicit legacy mode, but use the exact promoted float key for
-      // callpeak-compatible FRAG, BAMPE, and BEDPE paths.
-      const double key = macs3_float_math
-                             ? static_cast<double>(static_cast<float>(tr.v[i]))
-                             : std::round(static_cast<double>(tr.v[i]) * 1e5) / 1e5;
-      pscore_stat[key] += bp;
-      prev = tr.p[i];
+  std::vector<std::pair<double, int64_t>> fast_unique;
+  bool used_fast = false;
+  if (macs3_float_math && segment_count > 0) {
+    // Float32 keys: accumulate with a flat table per worker, then merge.
+    used_fast = true;
+    const int nt = std::max(1, std::min<int>(threads, static_cast<int>(ppois_tracks.size())));
+    std::vector<FloatBpTable> tables;
+    tables.reserve(nt);
+    for (int t = 0; t < nt; ++t) tables.emplace_back(1 << 18);
+#pragma omp parallel num_threads(nt) if(nt > 1)
+    {
+      FloatBpTable& tab = tables[omp_get_thread_num()];
+#pragma omp for schedule(dynamic, 1)
+      for (int64_t ti = 0; ti < static_cast<int64_t>(ppois_tracks.size()); ++ti) {
+        const Macs3BdgTrack& tr = ppois_tracks[ti];
+        int32_t prev = 0;
+        const size_t n = std::min(tr.p.size(), tr.v.size());
+        for (size_t i = 0; i < n; ++i) {
+          tab.Add(PscoreKeyBits(tr.v[i]),
+                  static_cast<int64_t>(tr.p[i]) - static_cast<int64_t>(prev));
+          prev = tr.p[i];
+        }
+      }
+    }
+    for (int t = 1; t < nt; ++t) {
+      tables[t].ForEach([&](uint32_t k, int64_t c) { tables[0].Add(k, c); });
+    }
+    std::vector<std::pair<uint32_t, int64_t>> bits_unique;
+    bits_unique.reserve(tables[0].size());
+    tables[0].ForEach([&](uint32_t k, int64_t c) {
+      bits_unique.push_back(std::make_pair(k, c));
+    });
+    RadixSortByFloatDescending(&bits_unique);
+    fast_unique.reserve(bits_unique.size());
+    for (const auto& kv : bits_unique) {
+      float f;
+      std::memcpy(&f, &kv.first, sizeof(f));
+      fast_unique.push_back(std::make_pair(static_cast<double>(f), kv.second));
+    }
+  } else {
+    // Segment count can be tens of millions while unique score count is only a
+    // few million. Reserving for every segment inflated the bucket array by
+    // hundreds of MB on full ATAC data; cap the eager reservation and let the
+    // table grow only when the unique-key count actually requires it.
+    const size_t reserve_cap = static_cast<size_t>(1) << 22;
+    pscore_stat.reserve(std::min(segment_count, reserve_cap));
+    for (const Macs3BdgTrack& tr : ppois_tracks) {
+      int32_t prev = 0;
+      for (size_t i = 0; i < tr.p.size() && i < tr.v.size(); ++i) {
+        const int64_t bp = static_cast<int64_t>(tr.p[i]) - static_cast<int64_t>(prev);
+        // CallPeakUnit stores get_pscore() in a C float and uses that float
+        // directly as the pscore_stat key.  Keep the historical round-5 keys
+        // for explicit legacy mode, but use the exact promoted float key for
+        // callpeak-compatible FRAG, BAMPE, and BEDPE paths.
+        const double key = macs3_float_math
+                               ? static_cast<double>(static_cast<float>(tr.v[i]))
+                               : std::round(static_cast<double>(tr.v[i]) * 1e5) / 1e5;
+        pscore_stat[key] += bp;
+        prev = tr.p[i];
+      }
     }
   }
-  if (pscore_stat.empty()) {
+  if (!used_fast && pscore_stat.empty()) {
+    return;
+  }
+  if (used_fast && fast_unique.empty()) {
     return;
   }
   int64_t N = 0;
-  for (const auto& kv : pscore_stat) N += kv.second;
+  if (used_fast) {
+    for (const auto& kv : fast_unique) N += kv.second;
+  } else {
+    for (const auto& kv : pscore_stat) N += kv.second;
+  }
   if (N <= 0) {
     return;
   }
-  const double f_double = -std::log10(static_cast<double>(N));
-  // MACS3-compatible mode follows CallPeakUnit's C-float f/q assignments.
-  // Explicit legacy mode retains the older RapidMACS double arithmetic.
-  const float f_float = static_cast<float>(f_double);
   std::vector<std::pair<double, int64_t>> unique_v;
-  unique_v.reserve(pscore_stat.size());
-  for (const auto& kv : pscore_stat) unique_v.push_back(kv);
+  if (used_fast) {
+    unique_v.swap(fast_unique);
+  } else {
+    unique_v.reserve(pscore_stat.size());
+    for (const auto& kv : pscore_stat) unique_v.push_back(kv);
+  }
   // The accumulator and ordered output contain the same 2M+ keys on large
   // ATAC datasets. Release the hash nodes/buckets before allocating the tree
   // table so their peak lifetimes do not overlap.
   std::unordered_map<double, int64_t>().swap(pscore_stat);
-  std::sort(unique_v.begin(), unique_v.end(),
-            [](const std::pair<double, int64_t>& a,
-               const std::pair<double, int64_t>& b) {
-              return a.first > b.first;
-            });
-
-  int64_t k = 1;
-  double pre_q = std::numeric_limits<double>::infinity();
-  auto insert_hint = p_to_q->begin();
-  for (const auto& stat : unique_v) {
-    const double v = stat.first;
-    const int64_t l = stat.second;
-    double q = v + std::log10(static_cast<double>(k)) + f_double;
-    if (macs3_float_math) {
-      q = static_cast<float>(static_cast<float>(v) +
-                             (std::log10(static_cast<double>(k)) + f_float));
-    }
-    if (q > pre_q) q = pre_q;
-    if (q <= 0.0) {
-      insert_hint = p_to_q->emplace_hint(insert_hint, v, 0.0);
-      pre_q = 0.0;
-    } else {
-      insert_hint = p_to_q->emplace_hint(insert_hint, v, q);
-      pre_q = q;
-    }
-    k += l;
+  if (!used_fast) {  // the float-keyed path arrives already sorted
+    std::sort(unique_v.begin(), unique_v.end(),
+              [](const std::pair<double, int64_t>& a,
+                 const std::pair<double, int64_t>& b) {
+                return a.first > b.first;
+              });
   }
+
+  RankMacs3Pscores(unique_v, N, macs3_float_math, p_to_q);
 }
 
 // Look up qscore for a peak's p_mlog. Round to 5 digits to match the table
