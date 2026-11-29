@@ -60,6 +60,11 @@ this.
   byte-identical under the 3.0.5+ summit rule.
 - Paired-end BAM input is not affected.
 
+The bug was reported to the MACS3 project on 29 November 2026 as
+[issue 834](https://github.com/macs3-project/MACS/issues/834), with a
+reproducer that needs no download. This paragraph was added after the
+release.
+
 ## Validation
 
 At this tag:

@@ -25,7 +25,9 @@ One difference from MACS3 is known, and it comes from a bug in MACS3. On
 fragment files with more than about 8.4 million fragments within 10 kb of one
 position, MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of
 that chromosome, and RapidMACS does not. The
-[v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md) describe it.
+[v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md) describe it, and it is
+reported to the MACS3 project as
+[issue 834](https://github.com/macs3-project/MACS/issues/834).
 
 ## Scope
 
