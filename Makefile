@@ -100,7 +100,8 @@ CLI = $(BINDIR)/rapidmacs
 .PHONY: all clean rapidmacs librapidmacs \
         test test-unit \
         test-legacy-streaming-100k test-macs3-frag-100k \
-        test-chipseq test-cutrun test-keepdup test-singleton-parity test-frag-max-count
+        test-chipseq test-cutrun test-keepdup test-singleton-parity test-frag-max-count \
+        test-genome-size test-local-windows
 
 all: rapidmacs
 
@@ -149,6 +150,12 @@ test-keepdup: $(CLI)
 test-singleton-parity: $(CLI)
 	tests/run_singleton_parity.sh
 
+test-genome-size: $(CLI)
+	tests/run_genome_size.sh
+
+test-local-windows: $(CLI)
+	tests/run_local_windows.sh
+
 test-frag-max-count: $(CLI)
 	tests/run_frag_max_count_parity.sh
 
@@ -156,7 +163,7 @@ test-frag-max-count: $(CLI)
 test-unit: $(LIB)
 	tests/run_unit_tests.sh
 
-test: test-unit test-keepdup test-singleton-parity test-frag-max-count test-legacy-streaming-100k test-macs3-frag-100k \
+test: test-unit test-keepdup test-singleton-parity test-genome-size test-local-windows test-frag-max-count test-legacy-streaming-100k test-macs3-frag-100k \
       test-chipseq test-cutrun
 
 clean:

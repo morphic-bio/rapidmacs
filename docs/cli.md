@@ -57,14 +57,14 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 |---|---|---|
 | `-q`, `--qvalue Q` | 0.05 in `chip`/`cutrun` | q-value cutoff |
 | `-p`, `--pvalue P` | — | p-value cutoff; mutually exclusive with `-q` |
-| `-g`, `--gsize {hs,mm,ce,dm,N}` | `hs` (2913022398) | effective genome size |
+| `-g`, `--gsize {hs,mm,ce,dm,N}` | `hs` (2913022398) | effective genome size; `N` may be written as `2700000000` or `2.7e9` |
 | `--bdgpeakcall-cutoff X` | 5 | `-log10` score cutoff on the FRAG path |
 | `--macs3-frag-pvalue P` | 1e-5 | sets the cutoff from a raw p-value |
 | `--macs3-frag-qvalue Q` | — | q-value form; mutually exclusive with an explicit p-value |
 | `--bdgpeakcall-min-len N` | 200 | minimum peak length, MACS3 `-l` |
 | `--bdgpeakcall-max-gap N` | 30 | maximum gap to link, MACS3 `-g` |
-| `--frag-lambda-slocal N` | 1000 | small local background window |
-| `--frag-lambda-llocal N` | 10000 | large local background window |
+| `--slocal N`, `--frag-lambda-slocal N` | 1000 | small local background window, used with a control; 0 = none |
+| `--llocal N`, `--frag-lambda-llocal N` | 10000 | large local background window; 0 = none, with a control and `--llocal` only |
 | `--scale-to {small,large}` | `small` | treatment/control depth target |
 | `--to-large` | — | alias for `--scale-to large` |
 | `--nolambda` | off | genome-wide background only; skips local-window work |

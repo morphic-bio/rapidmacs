@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.3 (2026-11-30)
+
+- `-g` and `--frag-lambda-effective-genome` read numbers such as `2.7e9`.
+  Through 1.1.2 they stopped at the decimal point or the `e`: `-g 2.7e9` was
+  read as 2, and the call wrote no peaks and exited with code 0.
+- A genome size that is not a name or a number is refused with exit code 2,
+  also by `--effective-genome-size`.
+- `--llocal` and `--slocal` set the background windows of paired-end input, as
+  in MACS3. Through 1.1.2 `--llocal` was accepted there and ignored. Window
+  widths that are not whole numbers are refused; `1e4` was read as 1.
+- See the [v1.1.3 release notes](docs/RELEASE_NOTES_v1.1.3.md) for what to run
+  again and for a known difference with odd widths.
+
 ## 1.1.2 (2026-11-30)
 
 - BAMPE peak calls accept multiple coordinate-sorted BAMs per treatment or

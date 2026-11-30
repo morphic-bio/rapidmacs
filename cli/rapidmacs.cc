@@ -85,8 +85,9 @@ void Usage() {
          "treatment-derived llocal when no control is supplied)\n"
          "  --frag-lambda-effective-genome N  -g size (default 2913022398 = hs GRCh38)\n"
          "  --gsize|-g {hs,mm,ce,dm,N}  Effective genome size\n"
-         "  --frag-lambda-llocal  Large local window in bp (default: 10000, MACS3 llocal)\n"
-         "  --frag-lambda-slocal N  Small local control window (default: 1000)\n"
+         "  --llocal N, --frag-lambda-llocal N  Large local window in bp (default: 10000)\n"
+         "  --slocal N, --frag-lambda-slocal N  Small local control window in bp (default: 1000; "
+         "0 = none)\n"
          "  --frag-score-ppois-bdg PATH  MACS3 `bdgcmp -m ppois` score bedGraph (diagnostic)\n"
          "  --frag-score-fe-bdg PATH     MACS3 `bdgcmp -m FE` score bedGraph (diagnostic)\n"
          "  --frag-score-pseudocount X   Same as `macs3 bdgcmp -p` (default: 0)\n"
@@ -295,13 +296,38 @@ std::string SanitizeForPath(const std::string& s) {
   return out.empty() ? "group" : out;
 }
 
-int64_t ParseGenomeSize(const std::string& s) {
-  if (s == "hs") return 2913022398LL;
-  if (s == "mm") return 2652783500LL;
-  if (s == "ce") return 100286401LL;
-  if (s == "dm") return 142573017LL;
-  const double v = std::atof(s.c_str());
-  return static_cast<int64_t>(v + 0.5);
+// A window width in base pairs. atoi read 1e4 as 1 and 10000x as 10000.
+bool ParseWindowWidth(const std::string& option, const std::string& s, long least, int32_t* width) {
+  char* end = nullptr;
+  errno = 0;
+  const long v = std::strtol(s.c_str(), &end, 10);
+  if (s.empty() || *end != '\0' || errno == ERANGE || v < least || v > 1000000000L) {
+    std::cerr << "Invalid value for " << option << ": " << s
+              << " (a whole number of base pairs, at least " << least << ")\n";
+    return false;
+  }
+  *width = static_cast<int32_t>(v);
+  return true;
+}
+
+// Effective genome size: a MACS3 shortcut or a positive number, also in the
+// 2.7e9 form MACS3 takes. Anything else is refused: atoll read 2.7e9 as 2.
+bool ParseGenomeSize(const std::string& option, const std::string& s, int64_t* size) {
+  if (s == "hs") *size = 2913022398LL;
+  else if (s == "mm") *size = 2652783500LL;
+  else if (s == "ce") *size = 100286401LL;
+  else if (s == "dm") *size = 142573017LL;
+  else {
+    char* end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    if (s.empty() || *end != '\0' || !(v >= 1.0 && v < 9.0e18)) {
+      std::cerr << "Invalid genome size for " << option << ": " << s
+                << " (use hs, mm, ce, dm or a positive number such as 2.7e9)\n";
+      return false;
+    }
+    *size = static_cast<int64_t>(v + 0.5);
+  }
+  return true;
 }
 
 const char* ThresholdModeName(chromap::peaks::Macs3FragThresholdMode mode) {
@@ -425,6 +451,10 @@ int main(int argc, char** argv) {
   int64_t frag_lambda_effective_genome = 2913022398LL;  // MACS3 Constants.EFFECTIVEGS["hs"]
   int32_t frag_lambda_slocal = 1000;
   int32_t frag_lambda_llocal = 10000;
+  int32_t macs_slocal = 1000;
+  bool macs_slocal_explicit = false;
+  bool frag_lambda_slocal_explicit = false;
+  bool frag_lambda_llocal_explicit = false;
   bool scale_to_large = false;
   bool cutoff_is_qvalue = false;
   bool cutoff_configured = false;
@@ -578,7 +608,7 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      macs_bed_effective_genome_size = ParseGenomeSize(argv[++i]);
+      if (!ParseGenomeSize(a, argv[++i], &macs_bed_effective_genome_size)) return 2;
       macs_bed_egs_explicit = true;
     } else if (a == "--qvalue") {
       if (i + 1 >= argc) {
@@ -647,8 +677,16 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      macs_bed_llocal = std::atoi(argv[++i]);
+      // 0 leaves the large window of a control out, as in MACS3.
+      if (!ParseWindowWidth(a, argv[++i], 0, &macs_bed_llocal)) return 2;
       macs_bed_llocal_explicit = true;
+    } else if (a == "--slocal") {
+      if (i + 1 >= argc) {
+        std::cerr << "Missing value for " << a << "\n";
+        return 2;
+      }
+      if (!ParseWindowWidth(a, argv[++i], 0, &macs_slocal)) return 2;
+      macs_slocal_explicit = true;
     } else if (a == "--broad") {
       macs_bed_broad = true;
     } else if (a == "--broad-cutoff") {
@@ -727,36 +765,27 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      frag_lambda_effective_genome = std::atoll(argv[++i]);
+      if (!ParseGenomeSize(a, argv[++i], &frag_lambda_effective_genome)) return 2;
     } else if (a == "--gsize" || a == "-g") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      const std::string g = argv[++i];
-      if (g == "hs") {
-        frag_lambda_effective_genome = 2913022398LL;
-      } else if (g == "mm") {
-        frag_lambda_effective_genome = 2652783500LL;
-      } else if (g == "ce") {
-        frag_lambda_effective_genome = 100286401LL;
-      } else if (g == "dm") {
-        frag_lambda_effective_genome = 142573017LL;
-      } else {
-        frag_lambda_effective_genome = std::atoll(g.c_str());
-      }
+      if (!ParseGenomeSize(a, argv[++i], &frag_lambda_effective_genome)) return 2;
     } else if (a == "--frag-lambda-llocal") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      frag_lambda_llocal = std::atoi(argv[++i]);
+      if (!ParseWindowWidth(a, argv[++i], 1, &frag_lambda_llocal)) return 2;
+      frag_lambda_llocal_explicit = true;
     } else if (a == "--frag-lambda-slocal") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      frag_lambda_slocal = std::atoi(argv[++i]);
+      if (!ParseWindowWidth(a, argv[++i], 0, &frag_lambda_slocal)) return 2;
+      frag_lambda_slocal_explicit = true;
     } else if (a == "--qvalue" || a == "-q") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -1101,6 +1130,43 @@ int main(int argc, char** argv) {
       !macs_bed_treat_bdg.empty() || !macs_bed_lambda_bdg.empty() ||
       !macs_bed_ppois_bdg.empty();
 
+  // MACS3's --llocal and --slocal are the same settings as --frag-lambda-llocal
+  // and --frag-lambda-slocal for paired-end input. Single-end input reads
+  // --llocal itself and has no small window, because it takes no control.
+  if (!macs_bed_surface) {
+    if ((macs_bed_llocal_explicit && frag_lambda_llocal_explicit &&
+         macs_bed_llocal != frag_lambda_llocal) ||
+        (macs_slocal_explicit && frag_lambda_slocal_explicit && macs_slocal != frag_lambda_slocal)) {
+      std::cerr << "--llocal and --frag-lambda-llocal, and --slocal and --frag-lambda-slocal, are "
+                   "the same settings; they were given different values\n";
+      return 2;
+    }
+    if (macs_bed_llocal_explicit) frag_lambda_llocal = macs_bed_llocal;
+    if (macs_slocal_explicit) frag_lambda_slocal = macs_slocal;
+    if (frag_lambda_llocal == 0) {
+      if (control.empty() || frag_lambda_slocal == 0) {
+        std::cerr << "--llocal 0 needs a control and a small window; use --nolambda for the "
+                     "genome-wide background\n";
+        return 2;
+      }
+      // Only a large window wider than the small one is built.
+      frag_lambda_llocal = frag_lambda_slocal;
+    }
+    // Without a control the small window is not used, so it cannot conflict.
+    if (control.empty()) frag_lambda_slocal = std::min(frag_lambda_slocal, frag_lambda_llocal);
+    if (control.empty() && !macs_no_lambda && frag_lambda_llocal % 2)
+      std::cerr << "[RapidMACS] an odd --llocal without a control gives peaks that differ from "
+                   "MACS3's in this version; use an even width\n";
+    if (macs_no_lambda && (macs_bed_llocal_explicit || macs_slocal_explicit)) {
+      std::cerr << "[RapidMACS] --llocal and --slocal have no effect with --nolambda\n";
+    } else if (macs_slocal_explicit && control.empty()) {
+      std::cerr << "[RapidMACS] --slocal has no effect without a control\n";
+    }
+  } else if (macs_slocal_explicit) {
+    std::cerr << "--slocal applies to a control; single-end input does not take one\n";
+    return 2;
+  }
+
   const bool need_macs3_frag_np =
       !macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty();
   const bool streamed = !macs_bed_surface && input_format == "BAMPE" && need_macs3_frag_np;
@@ -1340,8 +1406,8 @@ int main(int argc, char** argv) {
   if (frag_lambda_slocal < 0 || frag_lambda_llocal < 1 ||
       (!control.empty() && frag_lambda_slocal > frag_lambda_llocal) ||
       frag_lambda_effective_genome < 1) {
-    std::cerr << "Invalid --frag-lambda-slocal/--frag-lambda-llocal or "
-                 "--frag-lambda-effective-genome\n";
+    std::cerr << "Invalid --slocal/--llocal (the small window must not be wider than the large "
+                 "one) or --frag-lambda-effective-genome\n";
     return 2;
   }
   if (bdgpeakcall_min_len < 1 || bdgpeakcall_max_gap < 0) {
@@ -1684,7 +1750,14 @@ int main(int argc, char** argv) {
   if (auto_max_gap) bdgpeakcall_max_gap = macs_default_peak_geometry;
   if (!control.empty() &&
       treatment_fragment_length > static_cast<double>(frag_lambda_llocal)) {
-    std::cerr << "Treatment mean fragment length exceeds --frag-lambda-llocal\n";
+    std::cerr << "Treatment mean fragment length (" << treatment_fragment_length
+              << " bp) exceeds --llocal " << frag_lambda_llocal << "\n";
+    return 2;
+  }
+  if (!control.empty() && frag_lambda_slocal > 0 &&
+      static_cast<int32_t>(static_cast<float>(treatment_fragment_length)) > frag_lambda_slocal) {
+    std::cerr << "Treatment mean fragment length (" << treatment_fragment_length
+              << " bp) exceeds --slocal " << frag_lambda_slocal << "\n";
     return 2;
   }
   if (!pileup_bdg.empty()) {
