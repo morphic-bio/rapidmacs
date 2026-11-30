@@ -1,5 +1,7 @@
 #include "rapidmacs/bampe_stream.h"
-#include "bam_fixed_reader.h"
+#include "pooled_bam_input.h"
+#include <omp.h>
+#include <numeric>
 #include "fragment_line_parser.h"
 #include <htslib/bgzf.h>
 #include <htslib/kstring.h>
@@ -718,52 +720,6 @@ BamStreamResult ReadIndexedPieces(const std::string& path, int threads, int cap,
           cuts.size(), workers);
   return BamStreamResult::ok;
 }
-// The input path is passed as a positional argument, never parsed as shell
-// text. Close the read end before waiting, including on a reader error.
-class BamCommand {
- public:
-  int Start(const std::string& command, const std::string& path) {
-    const std::string script = command + " \"$1\"";
-    int fds[2];
-    if (pipe(fds) < 0) return -1;
-    child_ = fork();
-    if (!child_) {
-      close(fds[0]);
-      if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(126);
-      close(fds[1]);
-      execl("/bin/sh", "sh", "-c", script.c_str(), "bam-reader", path.c_str(), (char*)nullptr);
-      _exit(127);
-    }
-    close(fds[1]);
-    if (child_ < 0) {
-      close(fds[0]);
-      return -1;
-    }
-    return fds[0];
-  }
-  bool Wait(std::string* error) {
-    if (child_ < 0) return true;
-    int status = 0;
-    pid_t r;
-    do {
-      r = waitpid(child_, &status, 0);
-    } while (r < 0 && errno == EINTR);
-    child_ = -1;
-    if (r < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) {
-      if (error)
-        *error =
-            "BAM reader command failed" +
-            (r > 0 && WIFEXITED(status) ? " with exit status " + std::to_string(WEXITSTATUS(status))
-                                        : "");
-      return false;
-    }
-    return true;
-  }
-  ~BamCommand() { Wait(nullptr); }
-
- private:
-  pid_t child_ = -1;
-};
 }  // namespace
 
 static BamStreamResult StreamBamTracksImpl(const std::string& path, int threads, int cap,
@@ -887,6 +843,161 @@ BamStreamResult StreamBamTracks(const std::string& path, int threads, int cap,
   } catch (const std::exception& e) {
     if (error) *error = path + ": " + e.what();
     return BamStreamResult::error;
+  }
+}
+
+namespace {
+using BamIndex = std::unique_ptr<hts_idx_t, decltype(&hts_idx_destroy)>;
+
+PooledInputs OpenPool(const std::vector<std::string>& paths, const std::string& command) {
+  PooledInputs inputs;
+  for (const auto& path : paths) inputs.emplace_back(new PooledBamInput(path, command));
+  return inputs;
+}
+
+struct PooledWorker {
+  BamStreamTracks tracks;
+  std::vector<BamFragmentTotals> totals;
+  std::string error;
+};
+
+void MergeBamPiece(PooledInputs& sources, const PooledReferences& refs,
+                   const std::vector<BamIndex>& indexes, int task, int cap,
+                   const BamWindowParams& params, bool threaded, PooledWorker& worker) {
+  auto later = [&](size_t i, size_t j) {
+    const auto &a = *sources[i], &b = *sources[j];
+    return std::tie(a.rank, a.position, i) > std::tie(b.rank, b.position, j);
+  };
+  std::priority_queue<size_t, std::vector<size_t>, decltype(later)> pending(later);
+  auto& out = worker.tracks;
+  for (size_t i = 0; i < sources.size(); ++i) {
+    if (!indexes.empty() && !sources[i]->Select(indexes[i].get(), task < 0 ? nullptr : &refs.names[task]))
+      continue;
+    if (sources[i]->Advance(out.stats)) pending.push(i);
+  }
+  std::unique_ptr<ChromosomeRing> ring;
+  int active = -1;
+  std::string error;
+  while (!pending.empty()) {
+    const size_t i = pending.top();
+    pending.pop();
+    auto& input = *sources[i];
+    if (active != input.rank) {
+      if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
+      active = input.rank;
+      auto& chrom = out.chroms[refs.names[active]];
+      chrom.reference_length = refs.lengths[active];
+      ring.reset(new ChromosomeRing(&out, &chrom, cap, params, threaded));
+    }
+    ++worker.totals[i].count;
+    worker.totals[i].bases += input.fragment.end - input.fragment.start;
+    if (!ring->Add(input.position, input.fragment, &error))
+      throw std::runtime_error(input.path + " (" + refs.names[active] + "): " + error);
+    if (input.Advance(out.stats)) pending.push(i);
+  }
+  if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
+}
+
+}  // namespace
+
+bool StreamPooledBamTracks(const std::vector<std::string>& paths, int threads, int cap,
+                           const BamWindowParams& params, BamStreamTracks* output,
+                           std::vector<BamFragmentTotals>* totals, std::string* error) {
+  try {
+    if (paths.empty() || threads < 1 || cap == 0 || cap < -1)
+      throw std::runtime_error("invalid pooled BAM reader parameters");
+    PooledInputs initial = OpenPool(paths, params.reader_command);
+    std::vector<BamIndex> indexes;
+    for (auto& input : initial) {
+      struct stat info;
+      if (params.reader_command.empty() && input->path != "-" &&
+          stat(input->path.c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
+        indexes.emplace_back(sam_index_load3(input->file.get(), input->path.c_str(), nullptr,
+                                             HTS_IDX_SILENT_FAIL), hts_idx_destroy);
+        if (indexes.back()) continue;
+      }
+      indexes.clear();
+      break;
+    }
+    const bool indexed = !indexes.empty();
+    const PooledReferences refs(initial, indexed);
+    std::vector<int> tasks(refs.names.size());
+    std::iota(tasks.begin(), tasks.end(), 0);
+    // Schedule the longest chromosomes early. Only reference metadata is ordered.
+    std::stable_sort(tasks.begin(), tasks.end(),
+                     [&](int a, int b) { return refs.lengths[a] > refs.lengths[b]; });
+    tasks.push_back(-1);  // Count unplaced records in indexed files as skipped.
+    const int n = indexed ? std::min<size_t>(threads, tasks.size()) : 1;
+    std::vector<PooledWorker> workers(n);
+    std::atomic<size_t> next(0);
+    BamReaderPool local_pool;
+    htsThreadPool inflate = {};
+    if (!indexed && threads >= 3) {
+      auto& pool = params.pool ? *params.pool : local_pool;
+      inflate.pool = pool.Workers(threads - 2);
+      inflate.qsize = std::max(2, threads - 2);
+    }
+#pragma omp parallel num_threads(n)
+    {
+      // All exceptions must leave the OpenMP region through the caller.
+      auto& worker = workers[omp_get_thread_num()];
+      try {
+        auto sources = omp_get_thread_num() == 0 ? std::move(initial) : OpenPool(paths, params.reader_command);
+        refs.SetRanks(sources);
+        worker.totals.resize(paths.size());
+        if (indexed) {
+          for (size_t j; (j = next.fetch_add(1)) < tasks.size();)
+            MergeBamPiece(sources, refs, indexes, tasks[j], cap, params, false, worker);
+        } else {
+          for (auto& input : sources) input->UseStream(inflate.pool ? &inflate : nullptr);
+          MergeBamPiece(sources, refs, indexes, -1, cap, params, threads >= 2, worker);
+        }
+        for (auto& input : sources) input->Finish();
+      } catch (const std::exception& e) {
+        worker.error = e.what();
+        next.store(tasks.size());
+      }
+    }
+    BamStreamTracks out;
+    std::vector<BamFragmentTotals> file_totals(paths.size());
+    for (auto& worker : workers) {
+      if (!worker.error.empty()) throw std::runtime_error(worker.error);
+      if (worker.totals.empty()) continue;  // Runtime may limit the OpenMP team.
+      for (size_t i = 0; i < paths.size(); ++i) {
+        file_totals[i].count += worker.totals[i].count;
+        file_totals[i].bases += worker.totals[i].bases;
+      }
+      auto& w = worker.tracks;
+      for (auto& c : w.chroms) out.chroms.emplace(c.first, std::move(c.second));
+      out.stats.records_read += w.stats.records_read;
+      out.stats.records_skipped += w.stats.records_skipped;
+      out.stats.fragments_retained += w.stats.fragments_retained;
+      out.retained_bp += w.retained_bp;
+      out.long_pairs += w.long_pairs;
+      out.late_pairs += w.late_pairs;
+      out.released_coordinates += w.released_coordinates;
+      out.queued_bytes += w.queued_bytes;
+      out.producer_wait_ns += w.producer_wait_ns;
+      out.consumer_idle_ns += w.consumer_idle_ns;
+    }
+    for (const auto& f : file_totals) {
+      out.stats.fragments_parsed += f.count;
+      out.stats.fragment_bp_parsed += f.bases;
+    }
+    out.stats.duplicates_removed = out.stats.fragments_parsed - out.stats.fragments_retained;
+    fprintf(stderr, "[RapidMACS] pooled %zu %s BAMs by %s: %lld parsed, %lld retained, "
+                    "%lld duplicate removals; long=%lld late=%lld\n",
+            paths.size(), params.control ? "control" : "treatment",
+            indexed ? "indexed chromosome" : "coordinate stream",
+            (long long)out.stats.fragments_parsed, (long long)out.stats.fragments_retained,
+            (long long)out.stats.duplicates_removed, (long long)out.long_pairs, (long long)out.late_pairs);
+    *output = std::move(out);
+    *totals = std::move(file_totals);
+    error->clear();
+    return true;
+  } catch (const std::exception& e) {
+    *error = e.what();
+    return false;
   }
 }
 

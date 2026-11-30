@@ -52,6 +52,18 @@ On coordinate-sorted BAMPE input, the v1.1 peak caller builds pileup and
 background counts as it reads the alignments. It stores runs of constant
 signal and reuses scores for recurring treatment and background values.
 
+For a pooled BAMPE call, pass all treatment replicates after `-t` and all
+control replicates after `-c`, for example `-t T1.bam T2.bam -c C1.bam C2.bam`.
+Each group of coordinate-sorted files feeds its own duplicate cap. Indexed
+groups can be processed chromosome by chromosome in parallel. With unindexed
+files, the input headers must agree on the order of shared references.
+
+The default `--bam-treatment-mean pooled` divides the total treatment fragment
+bases by the total treatment fragment count before duplicate capping. For
+MACS3 3.1.0 separate-file behavior, use `--bam-treatment-mean macs3-last`.
+This selects the pre-cap mean of the final treatment path in command-line
+order. Both modes use all treatment files for pileup and duplicate handling.
+
 ## Building
 
 RapidMACS needs a C++11 compiler with OpenMP, htslib, and zlib.

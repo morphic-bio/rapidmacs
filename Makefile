@@ -138,6 +138,7 @@ test-macs3-frag-100k: $(CLI)
 
 test-chipseq: $(CLI)
 	tests/run_chipseq_smoke.sh
+	tests/run_pooled_bam_smoke.sh
 
 test-cutrun: $(CLI)
 	tests/run_cutrun_smoke.sh

@@ -40,6 +40,8 @@ void Usage() {
          "[--out-prefix <path/prefix>] [options]\n"
          "  --treatment|-t, --input|-i  Treatment fragments/BAMPE/BEDPE input\n"
          "  --control|-c PATH            Optional matched input/IgG control\n"
+         "    For BAMPE peak calls, -t and -c each accept multiple coordinate-sorted files.\n"
+         "  --bam-treatment-mean {pooled,macs3-last}  Pre-cap fragment mean (default: pooled)\n"
          "  --format|-f {FRAG,BAMPE,BEDPE}  Paired-end input format (default: FRAG;\n"
          "                accepts 5-col barcoded or 7-col Chromap bulk fragments)\n"
          "  --out-prefix   Writes <prefix>.narrowPeak and companion outputs\n"
@@ -366,6 +368,8 @@ bool WriteMacsBedSummary(
 int main(int argc, char** argv) {
   std::string input;
   std::string control;
+  std::vector<std::string> treatment_files, control_files;
+  std::string bam_mean_mode;
   std::string treatment_reader, control_reader;
   std::string input_format = "FRAG";
   std::string input_fragments;
@@ -460,18 +464,23 @@ int main(int argc, char** argv) {
       Usage();
       return 0;
     }
-    if (a == "--input" || a == "-i" || a == "--treatment" || a == "-t") {
+    if (a == "--input" || a == "-i" || a == "--treatment" || a == "-t" ||
+        a == "--control" || a == "-c") {
+      const bool is_control = a == "--control" || a == "-c";
+      auto& files = is_control ? control_files : treatment_files;
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      input = argv[++i];
-    } else if (a == "--control" || a == "-c") {
-      if (i + 1 >= argc) {
-        std::cerr << "Missing value for " << a << "\n";
+      files.emplace_back(argv[++i]);
+      while (i + 1 < argc && (argv[i+1][0] != '-' || std::string(argv[i+1]) == "-"))
+        files.emplace_back(argv[++i]);
+      (is_control ? control : input) = files.front();
+    } else if (a == "--bam-treatment-mean") {
+      if (i + 1 == argc || ((bam_mean_mode = argv[++i]) != "pooled" && bam_mean_mode != "macs3-last")) {
+        std::cerr << "--bam-treatment-mean requires pooled or macs3-last\n";
         return 2;
       }
-      control = argv[++i];
     } else if (a == "--format" || a == "-f") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -1100,7 +1109,12 @@ int main(int argc, char** argv) {
     std::cerr << "A reader command requires the corresponding BAMPE peak-call input\n";
     return 2;
   }
-  if (streamed && input == "-" && control == "-") {
+  if (!streamed && (treatment_files.size() > 1 || control_files.size() > 1 || !bam_mean_mode.empty())) {
+    std::cerr << "Multiple inputs per role and --bam-treatment-mean require a BAMPE peak call\n";
+    return 2;
+  }
+  if (streamed && std::count(treatment_files.begin(), treatment_files.end(), "-") +
+                  std::count(control_files.begin(), control_files.end(), "-") > 1) {
     std::cerr << "Only one BAM input can use stdin\n";
     return 2;
   }
@@ -1562,11 +1576,13 @@ int main(int argc, char** argv) {
   chromap::peaks::FragmentInputStats control_stats;
   using chromap::peaks::BamStreamResult;
   chromap::peaks::BamStreamTracks treatment_counts, control_counts;
+  double treatment_fragment_length = 0.0;
   if (streamed) {
     const auto start = chromap::peaks::StageProfileCollector::Now();
     std::string error;
     chromap::peaks::BamReaderPool pool;
-    auto read_counts = [&](const std::string& path, bool is_control,
+    std::vector<chromap::peaks::BamFragmentTotals> treatment_totals, control_totals;
+    auto read_counts = [&](const std::vector<std::string>& paths, bool is_control,
                            chromap::peaks::BamStreamTracks* counts) {
       chromap::peaks::BamWindowParams windows;
       windows.pool = &pool;
@@ -1578,10 +1594,12 @@ int main(int argc, char** argv) {
       windows.summit_parity = macs3_frag_summit_parity;
       windows.slocal = frag_lambda_slocal;
       windows.llocal = frag_lambda_llocal;
-      if (is_control && !macs_no_lambda && treatment_counts.stats.fragments_parsed) {
-        const auto& t = treatment_counts.stats;
-        windows.d = int32_t(float(double(t.fragment_bp_parsed) / t.fragments_parsed));
-      }
+      if (is_control && !macs_no_lambda)
+        windows.d = int32_t(float(treatment_fragment_length));
+      if (paths.size() > 1)
+        return chromap::peaks::StreamPooledBamTracks(paths, peak_caller_threads, max_duplicates,
+            windows, counts, is_control ? &control_totals : &treatment_totals, &error);
+      const auto& path = paths.front();
       auto result = chromap::peaks::StreamBamTracks(path, peak_caller_threads, max_duplicates,
                                                     windows, counts, &error);
       if (result != BamStreamResult::unsorted) return result == BamStreamResult::ok;
@@ -1594,8 +1612,29 @@ int main(int argc, char** argv) {
       return chromap::peaks::CountUnsortedBam(path, peak_caller_threads, max_duplicates, windows,
                                               counts, &error);
     };
-    if (!read_counts(input, false, &treatment_counts) ||
-        (!control.empty() && !read_counts(control, true, &control_counts))) {
+    if (!read_counts(treatment_files, false, &treatment_counts)) {
+      std::cerr << error << "\n";
+      return 1;
+    }
+    int64_t length_bases = treatment_counts.stats.fragment_bp_parsed;
+    int64_t length_count = treatment_counts.stats.fragments_parsed;
+    if (bam_mean_mode == "macs3-last" && !treatment_totals.empty()) {
+      length_bases = treatment_totals.back().bases;
+      length_count = treatment_totals.back().count;
+    }
+    if (!length_count) {
+      std::cerr << "No usable fragments for the treatment mean"
+                << (bam_mean_mode == "macs3-last" ? " in " + treatment_files.back() : "") << "\n";
+      return 1;
+    }
+    treatment_fragment_length = double(length_bases) / length_count;
+    if (bam_mean_mode == "macs3-last") treatment_fragment_length = float(treatment_fragment_length);
+    if (treatment_files.size() > 1 || !bam_mean_mode.empty()) {
+      fprintf(stderr, "[RapidMACS] treatment_mean_mode=%s fragments=%lld bases=%lld mean_bp=%.9g\n",
+              bam_mean_mode == "macs3-last" ? "macs3-last" : "pooled",
+              (long long)length_count, (long long)length_bases, treatment_fragment_length);
+    }
+    if (!control_files.empty() && !read_counts(control_files, true, &control_counts)) {
       std::cerr << error << "\n";
       return 1;
     }
@@ -1620,8 +1659,7 @@ int main(int argc, char** argv) {
                            "included_in_load_fragments;not_timed_separately");
     }
   }
-  double treatment_fragment_length = 0.0;
-  if (treatment_stats.fragments_parsed > 0) {
+  if (!streamed && treatment_stats.fragments_parsed > 0) {
     if (input_format == "BEDPE") {
       // BEDPEParser.build_petrack explicitly casts the accumulated length to
       // float32 before division; BAMPEParser divides the integer totals and

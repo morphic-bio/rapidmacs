@@ -84,6 +84,9 @@ struct BamChromRuns {
   size_t fields = 0;
   int32_t reference_length = 0;
 };
+struct BamFragmentTotals {
+  int64_t count = 0, bases = 0;
+};
 struct BamStreamTracks {
   std::map<std::string, BamChromRuns> chroms;
   FragmentInputStats stats;
@@ -96,6 +99,10 @@ enum class BamStreamResult { ok, unsorted, error };
 BamStreamResult StreamBamTracks(const std::string& path, int threads, int duplicate_cap,
                                 const BamWindowParams& params, BamStreamTracks* output,
                                 std::string* error);
+// Pool files of one role in coordinate order before applying the duplicate cap.
+bool StreamPooledBamTracks(const std::vector<std::string>& paths, int threads, int duplicate_cap,
+                           const BamWindowParams& params, BamStreamTracks* output,
+                           std::vector<BamFragmentTotals>* totals, std::string* error);
 bool StreamSortedFragmentTracks(macs3::FragmentIterator& iter,
                                 const Macs3FragPeakPipelineParams& params, BamStreamTracks* out,
                                 std::string* error);
