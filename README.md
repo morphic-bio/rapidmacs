@@ -337,6 +337,8 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
+- [v1.1.2 release notes](docs/RELEASE_NOTES_v1.1.2.md) cover pooled BAM inputs
+  and how to select the treatment fragment mean.
 - [docs/RELEASE_NOTES_v1.1.1.md](docs/RELEASE_NOTES_v1.1.1.md) — macOS build,
   container instructions, and how RapidMACS relates to MACS3.
 - [docs/RELEASE_NOTES_v1.1.0.md](docs/RELEASE_NOTES_v1.1.0.md) — streaming of

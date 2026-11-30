@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.2 (2026-11-30)
+
+- BAMPE peak calls accept multiple coordinate-sorted BAMs per treatment or
+  control. RapidMACS streams each group and applies its duplicate cap across
+  all files in that group.
+- Treatment fragment length defaults to the pooled pre-cap mean. Use
+  `--bam-treatment-mean macs3-last` to reproduce MACS3 3.1.0 on separately
+  supplied treatment BAMs. See the [v1.1.2 release notes](docs/RELEASE_NOTES_v1.1.2.md).
+
 ## 1.1.1 (2026-11-29)
 
 Build and documentation only. Output is unchanged from 1.1.0.

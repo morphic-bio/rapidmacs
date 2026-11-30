@@ -33,8 +33,9 @@ parsing, so **any explicit flag placed after it wins**. Put `--preset` first.
 
 | Flag | Meaning |
 |---|---|
-| `-t`, `--treatment`, `-i`, `--input` | Treatment input. Required. |
-| `-c`, `--control` | Matched input or IgG control. Required by `--preset chip`. |
+| `-t`, `--treatment`, `-i`, `--input` | Required treatment input. For BAMPE peak calls, supply one or more coordinate-sorted BAMs. |
+| `-c`, `--control` | Matched input or IgG control. Required by `--preset chip`. For BAMPE peak calls, supply one or more coordinate-sorted BAMs. |
+| `--bam-treatment-mean {pooled,macs3-last}` | BAMPE peak calls. The default `pooled` divides total treatment fragment bases by total treatment fragments before duplicate capping. `macs3-last` uses the pre-cap mean of the final treatment path in command-line order. |
 | `-f`, `--format {FRAG,BAMPE,BEDPE}` | Input format. Default `FRAG`. |
 | `-n`, `--name NAME` | Peaks are named `<NAME>_peak_<i>`. Defaults to `NA`, as MACS3 does. |
 | `--keep-dup {all,N}` | Keep all duplicate coordinates, or at most `N`. Default `1`. BAMPE/BEDPE/BED only — FRAG counts are already collapsed, so FRAG always keeps all and a non-`all` value warns and is overridden. |
