@@ -15,6 +15,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <sys/stat.h>
@@ -49,6 +50,7 @@ void Usage() {
          "  --out-prefix   Writes <prefix>.narrowPeak and companion outputs\n"
          "  --name|-n NAME Peaks are named \"<NAME>_peak_<i>\". "
          "Callpeak output defaults to \"NA\", matching MACS3.\n"
+         "  -B, --bdg  Write NAME_treat_pileup.bdg and NAME_control_lambda.bdg beside the peaks.\n"
          "  --input-fragments PATH  Project fragments to Signac/MACS BED input\n"
          "  --cells PATH   Optional barcode allow-list for --input-fragments\n"
          "  --barcode-group-tsv PATH  Optional barcode/group table for per-group BED projection\n"
@@ -290,6 +292,21 @@ std::string PathJoin(const std::string& dir, const std::string& name) {
   return dir + "/" + name;
 }
 
+// Explicit peak filenames take precedence over -n and --outdir.
+std::string PeakFileStem(const std::string& path, const std::string& out_prefix) {
+  if (!out_prefix.empty() && path == out_prefix + ".narrowPeak") return out_prefix;
+  for (const std::string suffix : {"_peaks.narrowPeak", "_summits.bed", ".summits.bed"}) {
+    if (path.size() > suffix.size() &&
+        path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0)
+      return path.substr(0, path.size() - suffix.size());
+  }
+  const size_t dot = path.rfind('.');
+  const size_t slash = path.rfind('/');
+  if (dot != std::string::npos && dot > (slash == std::string::npos ? 0 : slash + 1))
+    return path.substr(0, dot);
+  return path;
+}
+
 std::string SanitizeForPath(const std::string& s) {
   std::string out;
   out.reserve(s.size());
@@ -452,6 +469,7 @@ int main(int argc, char** argv) {
   int32_t macs_bed_slocal = 1000;
   bool macs_bed_slocal_explicit = false;
   bool macs_bed_load_sort = false;
+  bool bedgraph = false;
   bool gsize_explicit = false;
   bool macs_bed_broad = false;
   double macs_bed_broad_cutoff = 0.1;
@@ -534,6 +552,8 @@ int main(int argc, char** argv) {
       while (i + 1 < argc && (argv[i+1][0] != '-' || std::string(argv[i+1]) == "-"))
         files.emplace_back(argv[++i]);
       (is_control ? control : input) = files.front();
+    } else if (a == "-B" || a == "--bdg") {
+      bedgraph = true;
     } else if (a == "--bam-treatment-mean") {
       if (i + 1 == argc || ((bam_mean_mode = argv[++i]) != "pooled" && bam_mean_mode != "macs3-last")) {
         std::cerr << "--bam-treatment-mean requires pooled or macs3-last\n";
@@ -1093,6 +1113,32 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+  if (bedgraph) {
+    const std::pair<bool, const char*> conflicts[] = {
+        {!macs_profile.empty(), "--macs-profile"}, {!input_fragments.empty(), "--input-fragments"},
+        {macs_bed_load_sort, "--macs-bed-load-sort"}, {macs_bed_broad, "--broad"},
+        {macs_bed_broad_cutoff_explicit, "--broad-cutoff"},
+        {!barcode_group_tsv.empty(), "--barcode-group-tsv"}, {!group_column.empty(), "--group-column"},
+        {!cells_path.empty(), "--cells"}, {macs_bed_expand_counts, "--macs-bed-expand-counts"},
+        {!macs_bed_out.empty(), "--macs-bed-out"},
+        {!macs_bed_out_dir.empty(), "--macs-bed-out-dir"}, {!pileup_bdg.empty(), "--pileup-bdg"},
+        {!frag_lambda_bdg.empty(), "--frag-lambda-bdg"},
+        {!frag_span_pileup_bdg.empty(), "--frag-span-pileup-bdg"},
+        {!frag_score_fe_bdg.empty(), "--frag-score-fe-bdg"},
+        {!frag_score_ppois_bdg.empty(), "--frag-score-ppois-bdg"},
+        {!macs3_frag_ppois_override.empty(), "--macs3-frag-ppois-bdg"},
+        {!macs_bed_lambda_bdg.empty(), "--macs-bed-lambda-bdg"},
+        {!macs_bed_treat_bdg.empty(), "--macs-bed-treat-bdg"},
+        {!macs_bed_ppois_bdg.empty(), "--macs-bed-ppois-bdg"},
+        {!bdgpeakcall_input.empty(), "--bdgpeakcall-input"},
+        {!bdgpeakcall_output.empty(), "--bdgpeakcall-output"}};
+    for (const auto& conflict : conflicts) {
+      if (conflict.first) {
+        std::cerr << "-B/--bdg cannot be combined with " << conflict.second << "\n";
+        return 2;
+      }
+    }
+  }
   const bool paired_alignment_input =
       input_format == "BAMPE" || input_format == "BEDPE";
   if (paired_alignment_input) {
@@ -1208,6 +1254,35 @@ int main(int argc, char** argv) {
       !macs_bed_treat_bdg.empty() || !macs_bed_lambda_bdg.empty() ||
       !macs_bed_ppois_bdg.empty();
 
+  std::string paired_bdg_prefix;
+  if (bedgraph && !macs_bed_surface) {
+    if (input_format == "FRAG" && control.empty() && !out_prefix.empty()) {
+      std::cerr << "-B/--bdg cannot be combined with --out-prefix on treatment-only FRAG "
+                   "(binned peak caller). Use -n/--outdir or --macs3-frag-narrowpeak.\n";
+      return 2;
+    }
+    if (macs3_frag_narrowpeak_out.empty() && macs3_frag_summits_out.empty()) {
+      if (!EnsureDir(outdir)) {
+        std::cerr << "Failed to create --outdir: " << outdir << "\n";
+        return 1;
+      }
+      const std::string name = SanitizeForPath(name_prefix.empty() ? "NA" : name_prefix);
+      paired_bdg_prefix = PathJoin(outdir, name);
+      macs3_frag_narrowpeak_out = paired_bdg_prefix + "_peaks.narrowPeak";
+      macs3_frag_summits_out = paired_bdg_prefix + "_summits.bed";
+    } else {
+      const auto& peak_path = macs3_frag_narrowpeak_out.empty() ? macs3_frag_summits_out
+                                                                : macs3_frag_narrowpeak_out;
+      paired_bdg_prefix = PeakFileStem(peak_path, out_prefix);
+      // The treatment-only FRAG iterator requires both peak destinations.
+      if (input_format == "FRAG" && control.empty()) {
+        if (macs3_frag_narrowpeak_out.empty())
+          macs3_frag_narrowpeak_out = paired_bdg_prefix + "_peaks.narrowPeak";
+        if (macs3_frag_summits_out.empty())
+          macs3_frag_summits_out = paired_bdg_prefix + "_summits.bed";
+      }
+    }
+  }
   if (macs2 && macs310_subpeaks) {
     std::cerr << "--macs2 and --macs3-legacy-summits ask for the subpeaks of different programs; "
                  "give one of them\n";
@@ -1499,6 +1574,7 @@ int main(int argc, char** argv) {
             ? PathJoin(outdir, SanitizeForPath(default_name) +
                                   "_chromap_macs_bed_summary.tsv")
             : macs_bed_summary;
+    if (bedgraph) bp.bedgraph_prefix = PeakFileStem(np, out_prefix);
     bp.slocal_bp = macs_bed_slocal;
     bp.input_format = macs_input_format.empty() ? "BED" : macs_input_format;
     bp.scale_to_large = scale_to_large;
@@ -1562,6 +1638,10 @@ int main(int argc, char** argv) {
         return 1;
       }
       if (status == Macs3BedStreamStatus::unsorted) {
+        if (bedgraph) {
+          std::cerr << "-B/--bdg requires coordinate order. Please sort the input by chromosome and start.\n";
+          return 1;
+        }
         if (!control.empty() || bed_input == "-" || bp.input_format == "BAM") {
           std::cerr << "Single-end input is not coordinate-sorted ("
                     << (bed_input == "-" ? "stdin" : bed_input + (control.empty() ? "" : " or " + control))
@@ -1806,6 +1886,7 @@ int main(int argc, char** argv) {
     pr.peak_caller_threads = peak_caller_threads;
     pr.stream_score_mode = stream_score_mode;
     pr.name_prefix = name_prefix.empty() ? "NA" : name_prefix;
+    if (bedgraph) pr.bedgraph_prefix = paired_bdg_prefix;
     chromap::peaks::Macs3FragPeakPipelinePaths io;
     io.treat_bdg = frag_span_pileup_bdg;
     io.lambda_bdg = frag_lambda_bdg;
@@ -1844,6 +1925,10 @@ int main(int argc, char** argv) {
           err.find("not start-sorted") != std::string::npos;
       if (!sort_violation) {
         std::cerr << err << "\n";
+        return 1;
+      }
+      if (bedgraph) {
+        std::cerr << "-B/--bdg requires coordinate order. Please sort the input by chromosome and start.\n";
         return 1;
       }
       const std::string sweep_err = err;
@@ -2030,6 +2115,10 @@ int main(int argc, char** argv) {
       return 1;
     }
     if (status == 2) {
+      if (bedgraph) {
+        std::cerr << "-B/--bdg requires coordinate order. Please sort the input by chromosome and start.\n";
+        return 1;
+      }
       // The sequential loader (collect and sort) reads each file again from
       // its start, as the paired-end fallback for unsorted BAM does.
       const bool single = treatment_files.size() == 1 && control_files.size() <= 1;
@@ -2149,6 +2238,7 @@ int main(int argc, char** argv) {
     pr.peak_caller_threads = peak_caller_threads;
     pr.stream_score_mode = stream_score_mode;
     pr.name_prefix = name_prefix.empty() ? "NA" : name_prefix;
+    if (bedgraph) pr.bedgraph_prefix = paired_bdg_prefix;
     chromap::peaks::Macs3FragPeakPipelinePaths io;
     io.treat_bdg = frag_span_pileup_bdg;
     io.lambda_bdg = frag_lambda_bdg;

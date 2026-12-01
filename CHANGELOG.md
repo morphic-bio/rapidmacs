@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.5 (2026-12-01)
+
+A minor addition. No existing output changes and no benchmark needs repeating.
+
+- `-B` / `--bdg` writes MACS3-style treatment pileup and background bedGraphs
+  from the completed streaming tracks for all five narrow-peak input formats.
+  `--outdir` applies when using the default peak filenames. It is off by
+  default; the tracks are formatted on one thread, so it costs time (README).
+- README: a BEDPE benchmark against MACS3 3.1.0, with datasets and full table.
+
 ## 1.2.0 (2026-12-01)
 
 See the [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md) for what changes

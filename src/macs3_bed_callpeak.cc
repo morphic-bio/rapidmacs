@@ -976,6 +976,7 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
   pr.byte_parity_summits = true;
   pr.name_prefix = params.name_prefix;
   pr.single_end_extsize = params.extsize;
+  pr.bedgraph_prefix = params.bedgraph_prefix;
   if (!CallBamStreamPeaks(&treat.tracks, control.empty() ? nullptr : &ctrl.tracks, pr,
                           narrowpeak_out, summits_out, stage_profile, &error))
     return fail(error);

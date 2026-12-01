@@ -9,6 +9,7 @@
 #include "float_bp_table.h"
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <omp.h>
@@ -635,6 +636,64 @@ bool BuildPairScores(const std::vector<size_t>& order, int threads, const BamSco
   }
   return true;
 }
+// MACS3 3.1.0 CallPeakUnit.__write_bedGraph_for_a_chromosome (read 2026-12-01).
+// Each track compares against its own last emitted level before rounding.
+// The compact pair track already ends at the last shared scoring coordinate.
+struct BedGraphRun {
+  int32_t start = 0;
+  float value = 0.f;
+
+  bool Append(FILE* file, const char* name, int32_t lo, float level) {
+    if (lo && std::abs(value - level) <= 1e-5) return true;
+    if (lo && !Finish(file, name, lo)) return false;
+    start = lo;
+    value = level;
+    return true;
+  }
+
+  bool Finish(FILE* file, const char* name, int32_t end) const {
+    return std::fprintf(file, "%s\t%d\t%d\t%.5f\n", name, start, end, value) >= 0;
+  }
+};
+
+bool WritePairBedGraphs(const std::vector<std::string>& names,
+                        const std::vector<bam_pairs::Chromosome>& chroms,
+                        const std::string& prefix, std::string* error) {
+  error->clear();
+  const std::array<std::string, 2> paths = {
+      prefix + "_treat_pileup.bdg", prefix + "_control_lambda.bdg"};
+  using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
+  File treat(std::fopen(paths[0].c_str(), "w"), &std::fclose);
+  if (!treat) {
+    *error = "Cannot open bedGraph: " + paths[0];
+    return false;
+  }
+  File control(std::fopen(paths[1].c_str(), "w"), &std::fclose);
+  if (!control) {
+    *error = "Cannot open bedGraph: " + paths[1];
+    return false;
+  }
+  for (size_t i = 0; i < names.size(); ++i) {
+    const char* name = names[i].c_str();
+    const auto& chrom = chroms[i];
+    BedGraphRun t, c;
+    int32_t end = 0;
+    chrom.ForEach([&](int32_t lo, int32_t hi, uint32_t id, bool changed, bool) {
+      end = hi;
+      if (!changed || !error->empty()) return;
+      const uint64_t pair = chrom.keys[id];
+      if (!t.Append(treat.get(), name, lo, AsFloat(pair >> 32))) *error = "Cannot write " + paths[0];
+      if (!c.Append(control.get(), name, lo, AsFloat(uint32_t(pair)))) *error = "Cannot write " + paths[1];
+    });
+    if (!error->empty()) return false;
+    if (end && !t.Finish(treat.get(), name, end)) *error = "Cannot write " + paths[0];
+    if (end && !c.Finish(control.get(), name, end)) *error = "Cannot write " + paths[1];
+    if (!error->empty()) return false;
+  }
+  if (std::fclose(treat.release()) != 0) *error = "Cannot close " + paths[0];
+  if (std::fclose(control.release()) != 0) *error = "Cannot close " + paths[1];
+  return error->empty();
+}
 }  // namespace
 
 bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
@@ -686,6 +745,13 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
   FloatBpTable hist(1 << 15);
   if (!BuildPairScores(order, threads, scoring, pr, treatment_runs, control_runs,
                        chroms, hist, profile, error)) return false;
+  if (!pr.bedgraph_prefix.empty()) {
+    auto start = StageProfileCollector::Now();
+    if (!WritePairBedGraphs(names, chroms, pr.bedgraph_prefix, error)) return false;
+    if (profile)
+      profile->Record("write_bedgraphs", start, StageProfileCollector::Now(), n, 2, 0,
+                      "compact_treatment_and_lambda");
+  }
   auto tick = StageProfileCollector::Now();
   std::string failure;
   struct RankedScore {

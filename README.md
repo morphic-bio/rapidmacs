@@ -6,8 +6,9 @@ MACS3 v3.0.3, depending on the assay, input format, and thread count.
 
 Those benchmarks used RapidMACS v1.0.1. MACS3 v3.1.0, released since, is
 multithreaded and much faster than v3.0.3. RapidMACS v1.1 and later stream
-coordinate-sorted input without sorting it or keeping an entry per fragment;
-measurements against MACS3 v3.1.0 will be published with the revised paper.
+coordinate-sorted input without sorting it or keeping an entry per fragment.
+[BEDPE measurements](#bedpe-benchmark-against-macs3-310) against MACS3 v3.1.0 are
+below; those for the other formats will be published with the revised paper.
 
 **v1.2.0 changes two defaults.** Fragment files without a control and
 `--call-summits` now follow MACS3 v3.1.0 instead of v3.0.3. To reproduce the
@@ -143,6 +144,22 @@ bin/rapidmacs -f BEDPE -t fragments.bedpe -q 0.05 \
   -n bedpe --out-prefix out/bedpe
 ```
 
+Add `-B` (or `--bdg`) to a narrow-peak call to write the scaled treatment
+pileup and the local background used for scoring. For example, adding `-B`
+to the ChIP-seq call above writes `out/ctcf_treat_pileup.bdg` and
+`out/ctcf_control_lambda.bdg`. All five streaming input formats support it,
+including calls where the treatment supplies its own background. Use
+`-n NAME --outdir DIR` to put the default peak files and both tracks in DIR.
+Explicit peak paths determine the directory and stem. [CLI reference](docs/cli.md#output)
+
+`-B` has a cost: one thread formats and writes the tracks. On the CUT&RUN,
+ChIP-seq (with and without control), ATAC-seq and LNCaP sets
+[below](#bedpe-benchmark-against-macs3-310), where the tracks come to 0.7–15.5 GB
+of text, a call at 24 threads takes 3.5–92 s with `-B` (one run each) and
+0.25–5.0 s without. With `-B` that is 1.6–3.1 times as fast as MACS3 v3.1.0 at
+one thread, and 1.1–2.1 times with both at one thread. Peak files are the
+same with and without it.
+
 `--peak-caller-threads N` processes chromosomes concurrently. Presets are
 applied first and then overridden by any explicit flag, so place `--preset`
 before per-flag overrides.
@@ -209,8 +226,8 @@ its summit, so they can change with it. Through RapidMACS v1.1.4 the rule of
 v3.0.3 was the default for fragment files without a control.
 
 **Score-table arithmetic.** The callpeak path retains MACS3's float32 lambda
-for Poisson scoring and uses its float32 p/q-table arithmetic. Five-decimal
-rounding is confined to diagnostic bedGraph output.
+for Poisson scoring and uses its float32 p/q-table arithmetic. The bedGraph
+writer rounds each emitted value to five decimal places.
 
 ## Test dataset
 
@@ -339,6 +356,91 @@ six-configuration matrix and both MACS3 reference builds.
 medians, all three repetitions with per-run output checksums, stage profiles,
 and the SHA-256 of each MACS3 executable and input.
 
+## BEDPE benchmark against MACS3 3.1.0
+
+`callpeak -f BEDPE` of RapidMACS v1.2.0 and MACS3 v3.1.0 on public data, on
+2026-12-01. v1.2.5 differs from v1.2.0 only in `-B`; without it, its peak files
+and its times at 24 threads were the same on the CUT&RUN and ChIP-seq sets.
+368 runs, and 40 in a repeat of one set; none failed. In every set, all runs of
+all programs wrote the same peak and summit files.
+
+**Protocol.** Median (minimum–maximum) of the scored runs; one discarded warm-up
+run before them, which is not counted. Input in memory at the start. Both
+programs got the same arguments, `-g hs -q 0.05 --keep-dup 1` (`all` for the
+heart set), otherwise their defaults, and 1, 8 or 24 threads, pinned to 16 CPU
+threads for 8 and to 32 for 24 and 1. RapidMACS runs with `--profile-stages` and
+explicit output paths. Memory is the peak of anonymous and shared memory, read
+every 20 ms. Intel Core i9-13900KF (24 cores, 32 threads), 125 GiB of memory,
+shared with other work. A run counts as *loaded* if the idle fraction of the
+machine just before it was below 0.85; the last column counts them
+(MACS3 / RapidMACS 1.2.0, and 1.1.3 where it was run). Loaded runs are kept in
+the medians. The colon set was repeated with the host quiet (idle fraction
+0.90 or more before every run); both results are shown. RapidMACS 1.1.3, the
+release before BEDPE streamed, was run three times at 8 and 24 threads on the sets
+that show it. `tiny` is the one-time cost; its times are too close to the 0.01 s
+resolution for a ratio.
+
+**Datasets** (GRCh38, paired-end, coordinate-sorted text, three columns). BEDPE
+was made from the BAM files with `samtools view -f 3 -F 2828`, one line per
+pair: the read with a positive template length, `chrom`, `pos-1`,
+`pos-1+tlen`. Where a role has two libraries, they were merged with
+`samtools merge` first.
+
+| Name | Treatment | Control | Pairs, treatment / control | Duplicates | Peaks |
+|---|---|---|---|---|---|
+| tiny | first 20,000 lines of CUT&RUN | – | 20,000 | 1 | 146 |
+| CUT&RUN | K562 CTCF, GSE172236, SRR14255054 (Chromap alignment, see [tests/fixtures](tests/fixtures/README.md)) | K562 IgG, SRR14255053 | 16,892,771 / 2,360,877 | 1 | 9,085 |
+| ChIP-seq + control | NCI-H929 CTCF, ENCSR634OAQ, ENCFF686KKV | NCI-H929 input, ENCSR409FGC, ENCFF181CXT | 8,565,852 / 39,312,850 | 1 | 33,985 |
+| ChIP-seq, no control | the same treatment | – | 8,565,852 | 1 | 31,886 |
+| ChIP-seq + control, BGZF | the same, compressed with `bgzip` | the same | as above | 1 | 33,985 |
+| ATAC-seq | GM12878, ENCSR095QNB, ENCFF646NWY | – | 24,897,361 | 1 | 74,000 |
+| LNCaP ChIP-seq + control | CTCF, ENCSR673WZL, ENCFF662GXR + ENCFF369GEQ | ENCSR300XAV, ENCFF159UUE + ENCFF500LMD | 104,040,795 / 83,317,669 | 1 | 132,633 |
+| colon ATAC-seq | colonic mucosa, ENCSR970UNF, ENCFF330QFI + ENCFF639AQK | – | 362,502,229 | 1 | 107,830 |
+| heart snATAC fragments | heart, ENCSR051ECW, columns 1–3 of ENCFF986YSP | – | 759,183,925 | all | 286,037 |
+
+ENCODE BAM files are at
+[encodeproject.org](https://www.encodeproject.org) under these accessions, and
+the CUT&RUN reads at the Sequence Read Archive.
+
+**Results.** Ratio: MACS3 median / RapidMACS median.
+
+| Dataset | Threads | Runs | MACS3 3.1.0, s | RapidMACS 1.2.0, s | Speed ratio | MACS3 memory, GiB | RapidMACS memory, GiB | RapidMACS 1.1.3, s | Loaded runs |
+|---|---|---|---|---|---|---|---|---|---|
+| tiny | 1 | 3/3 | 0.11 (0.09–0.13) | 0.01 (0.01–0.02) | - | - | - | - | 0 |
+|  | 8 | 10/10 | 0.09 (0.08–0.13) | 0.01 (0.01–0.02) | - | - | - | - | 0 |
+|  | 24 | 10/10 | 0.12 (0.10–0.15) | 0.03 (0.02–0.04) | - | - | - | - | 0 |
+| CUT&RUN | 1 | 3/3 | 7.28 (7.20–7.32) | 1.96 (1.93–1.98) | 3.7× | 0.3 | <0.1 | - | 0 |
+|  | 8 | 10/10 | 6.70 (6.58–7.24) | 0.30 (0.29–0.35) | 22.3× | 0.4 | <0.1 | 5.20 (5.16–5.21) | 0 |
+|  | 24 | 10/10 | 6.77 (6.66–7.14) | 0.25 (0.23–0.29) | 27.1× | 0.7 | 0.2 | 5.15 (5.11–5.15) | 0 |
+| ChIP-seq + control | 1 | 3/3 | 24.0 (23.9–24.0) | 17.4 (17.3–17.4) | 1.4× | 1.2 | 1.3 | - | 0 |
+|  | 8 | 5/5 | 16.8 (16.7–17.1) | 2.42 (2.40–2.49) | 7.0× | 3.8 | 1.0 | 13.4 (13.4–13.5) | 0 |
+|  | 24 | 5/5 | 17.9 (17.7–18.6) | 1.66 (1.64–1.78) | 10.8× | 6.0 | 1.2 | 13.3 (13.2–13.4) | 0 |
+| ChIP-seq, no control | 1 | 3/3 | 4.05 (4.03–4.05) | 2.46 (2.46–2.50) | 1.6× | 0.2 | 0.1 | - | 0 |
+|  | 8 | 5/5 | 3.19 (3.18–3.27) | 0.41 (0.39–0.42) | 7.8× | 0.6 | 0.2 | - | 0 |
+|  | 24 | 5/5 | 3.31 (3.26–3.32) | 0.31 (0.30–0.32) | 10.7× | 1.2 | 0.2 | - | 0 |
+| ChIP-seq + control, BGZF | 1 | 3/3 | 25.8 (25.8–26.1) | 18.4 (18.4–18.4) | 1.4× | 1.2 | 1.3 | - | 0 |
+|  | 8 | 5/5 | 19.1 (19.0–19.3) | 2.58 (2.55–3.10) | 7.4× | 3.9 | 1.0 | - | 0 |
+|  | 24 | 5/5 | 19.2 (19.1–19.4) | 1.82 (1.72–1.84) | 10.6× | 6.1 | 1.2 | - | 0 |
+| ATAC-seq | 1 | 3/3 | 12.0 (11.9–12.0) | 7.79 (7.77–7.81) | 1.5× | 0.6 | 0.5 | - | 0 |
+|  | 8 | 5/5 | 9.18 (9.12–9.91) | 1.34 (1.30–1.41) | 6.9× | 1.7 | 0.5 | 7.44 (7.42–7.89) | 0/0/1 |
+|  | 24 | 5/5 | 9.33 (9.18–9.90) | 1.09 (1.03–1.19) | 8.6× | 3.1 | 0.7 | 7.40 (7.39–7.50) | 1/1/0 |
+| LNCaP ChIP-seq + control | 1 | 3/3 | 84.9 (83.9–90.3) | 49.8 (45.2–54.7) | 1.7× | 3.1 | 2.5 | - | 1/1 |
+|  | 8 | 5/5 | 69.3 (64.9–90.8) | 8.19 (6.57–9.31) | 8.5× | 8.3 | 2.0 | 56.8 (55.0–59.1) | 2/2/1 |
+|  | 24 | 5/5 | 66.4 (66.1–74.8) | 5.00 (4.72–5.24) | 13.3× | 13.2 | 2.4 | 52.9 (52.4–52.9) | 0/1/0 |
+| colon ATAC-seq | 1 | 3/3 | 211 (197–277) | 139 (121–139) | 1.5× | 6.5 | 4.5 | - | 3/2 |
+|  | 8 | 5/5 | 160 (139–208) | 25.6 (20.2–28.9) | 6.2× | 14.8 | 4.6 | 136 (133–177) | 3/3/3 |
+|  | 24 | 5/5 | 159 (135–218) | 17.1 (13.6–24.6) | 9.3× | 26.5 | 5.0 | 146 (134–151) | 4/4/3 |
+| colon ATAC-seq, repeat | 1 | 3/3 | 181 (179–182) | 120 (120–120) | 1.5× | 6.6 | 4.5 | - | 0 |
+|  | 8 | 5/5 | 135 (134–147) | 20.0 (19.7–20.1) | 6.7× | 15.3 | 4.6 | 117 (117–118) | 0 |
+|  | 24 | 5/5 | 142 (141–144) | 13.8 (13.6–14.1) | 10.3× | 26.3 | 4.9 | 114 (114–115) | 0 |
+| heart snATAC fragments | 1 | 3/3 | 393 (391–395) | 176 (176–176) | 2.2× | 10.4 | 5.2 | - | 0 |
+|  | 8 | 5/5 | 274 (273–276) | 29.8 (29.6–29.9) | 9.2× | 20.0 | 5.3 | - | 0 |
+|  | 24 | 5/5 | 285 (283–286) | 19.2 (19.0–19.6) | 14.8× | 36.7 | 6.3 | - | 0 |
+
+What the table does not show: a cold cache, unsorted input (which is collected
+and sorted, with a message), and six-column BEDPE, where the two programs read a
+different fragment by design.
+
 ## Workflow compatibility
 
 The three tools that most often re-call peaks on data a pipeline has already
@@ -393,6 +495,7 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
+- [v1.2.5 release notes](docs/RELEASE_NOTES_v1.2.5.md) — `-B`, the bedGraphs.
 - [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md) — changed defaults and how to
   keep the earlier output; BEDPE and single-end streaming; `--macs2`.
 - [v1.1.4 release notes](docs/RELEASE_NOTES_v1.1.4.md) — corrects the checksums of
@@ -470,7 +573,7 @@ named:
 
 | MACS3 module | Named in RapidMACS comments | RapidMACS files |
 |---|---|---|
-| `Signal/CallPeakUnit` | `CallerFromAlignments`, `__cal_pvalue_qvalue_table`, `__chrom_pair_treat_ctrl`, `__close_peak_with_subpeaks`, `__close_peak_wo_subpeaks`, `apply_multiple_cutoffs`, `get_pscore` | `include/rapidmacs/bdgpeakcall.h`, `include/rapidmacs/macs3_frag_workspace.h`, `include/rapidmacs/macs3_pos_array.h`, `include/rapidmacs/peak_io.h`, `src/bam_stream_peaks.cc`, `src/bdgpeakcall.cc`, `src/macs3_frag_sweep.cc`, `src/macs3_frag_workspace.cc`, `src/peak_io.cc` |
+| `Signal/CallPeakUnit` | `CallerFromAlignments`, `__cal_pvalue_qvalue_table`, `__chrom_pair_treat_ctrl`, `__write_bedGraph_for_a_chromosome`, `__close_peak_with_subpeaks`, `__close_peak_wo_subpeaks`, `apply_multiple_cutoffs`, `get_pscore` | `include/rapidmacs/bdgpeakcall.h`, `include/rapidmacs/macs3_frag_workspace.h`, `include/rapidmacs/macs3_pos_array.h`, `include/rapidmacs/peak_io.h`, `src/bam_stream_peaks.cc`, `src/bdgpeakcall.cc`, `src/macs3_frag_sweep.cc`, `src/macs3_frag_workspace.cc`, `src/peak_io.cc` |
 | `Signal/PeakDetect` | `__call_peaks_wo_control`, `__call_peaks_w_control`, the control-scaling arithmetic of `PeakDetect` | `include/rapidmacs/peak_io.h`, `src/bam_stream_peaks.cc`, `src/macs3_control_scales.h`, `src/macs3_frag_workspace.cc` |
 | `Signal/FixWidthTrack` | `FWTrack.pileup_a_chromosome`, `FWTrack.pileup_a_chromosome_c`, `FWTrack.filter_dup` | `src/macs3_bed_callpeak.cc`, `src/se_stream.cc` |
 | `Signal/PairedEndTrack` | `PETrackI.finalize`, `pileup_a_chromosome`, `pileup_a_chromosome_c`, `PETrackII`, `filter_dup` | `include/rapidmacs/peak_io.h`, `src/macs3_bed_callpeak.cc`, `src/macs3_frag_sweep.cc`, `src/macs3_frag_workspace.cc`, `src/peak_io.cc` |

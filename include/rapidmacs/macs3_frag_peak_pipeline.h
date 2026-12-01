@@ -87,6 +87,8 @@ struct Macs3FragPeakPipelineParams {
   // set, the stream caller scales windows and the background as MACS3's
   // single-end PeakDetect does, from tag totals rather than fragment bases.
   int32_t single_end_extsize = 0;
+  // Optional path prefix for the shared scorer's treatment and control bedGraphs.
+  std::string bedgraph_prefix;
 };
 
 // Optional explicit intermediate bedGraph paths (empty = files under work_dir).

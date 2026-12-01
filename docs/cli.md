@@ -78,9 +78,31 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 
 | Flag | Meaning |
 |---|---|
+| `-B`, `--bdg` | Write the scaled treatment and control lambda as `NAME_treat_pileup.bdg` and `NAME_control_lambda.bdg`. |
 | `--out-prefix PATH` | Writes `<PATH>.narrowPeak` and companions. The BAMPE/BEDPE surface. |
 | `--macs3-frag-narrowpeak PATH` | narrowPeak output on the FRAG path. |
 | `--macs3-frag-summits PATH` | Summits BED5 on the FRAG path, one row per summit. |
+
+With `-B -n NAME --outdir DIR`, DIR holds the default peak files and both
+bedGraphs. The default filename stem without `-n` is `macs_bed` for single-end
+calls and `NA` for paired or fragment calls. An explicit peak filename or
+`--out-prefix` determines the directory and stem, including when it points
+to the current directory. For example, `results/sample_peaks.narrowPeak` and
+`results/sample.narrowPeak` both produce `results/sample_control_lambda.bdg`.
+When only a paired-end summit path is given, it supplies the stem.
+
+`-B` uses the shared narrow-peak scorer for FRAG, BAMPE, BEDPE, BED and BAM.
+Without a control the background comes from the treatment. Each chromosome is
+written through its last shared scoring coordinate. Treatment and background
+runs merge independently when their levels differ from the start of the run by
+at most 0.00001. Values print with five decimal places.
+
+Unsorted BEDPE, FRAG and single-end BED require sorting before a `-B` call.
+The existing announced BAMPE fallback and single-end reader retries still
+apply. RapidMACS rejects `-B` with `--broad`, barcode groups, Signac projection
+or profile options, `--macs-bed-load-sort`, and the separate diagnostic bedGraph
+options. For treatment-only FRAG use `-n` and `--outdir` or explicit MACS3 peak
+paths. Its `--out-prefix` selects the historical binned caller.
 
 ## Performance
 

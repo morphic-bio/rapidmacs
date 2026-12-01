@@ -99,7 +99,7 @@ LIB = $(LIBDIR)/librapidmacs.a
 CLI = $(BINDIR)/rapidmacs
 
 .PHONY: all clean rapidmacs librapidmacs \
-        test test-unit \
+        test test-unit test-stream-bedgraphs \
         test-legacy-streaming-100k test-macs3-frag-100k \
         test-chipseq test-cutrun test-keepdup test-singleton-parity test-frag-max-count \
         test-single-end test-genome-size test-local-windows test-text-fragments test-macs2
@@ -151,6 +151,9 @@ test-keepdup: $(CLI)
 test-singleton-parity: $(CLI)
 	tests/run_singleton_parity.sh
 
+test-stream-bedgraphs: $(CLI)
+	python3 tests/check_stream_bedgraphs.py
+
 test-single-end: $(CLI)
 	tests/run_single_end_parity.sh
 
@@ -173,7 +176,7 @@ test-frag-max-count: $(CLI)
 test-unit: $(LIB)
 	tests/run_unit_tests.sh
 
-test: test-unit test-keepdup test-singleton-parity test-single-end test-text-fragments test-genome-size test-local-windows test-macs2 test-frag-max-count \
+test: test-unit test-stream-bedgraphs test-keepdup test-singleton-parity test-single-end test-text-fragments test-genome-size test-local-windows test-macs2 test-frag-max-count \
       test-legacy-streaming-100k test-macs3-frag-100k test-chipseq test-cutrun
 
 clean:

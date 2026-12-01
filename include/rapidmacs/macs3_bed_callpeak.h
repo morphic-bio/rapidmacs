@@ -41,6 +41,8 @@ struct Macs3BedCallPeakParams {
   std::string treat_bdg;
   std::string lambda_bdg;
   std::string ppois_bdg;
+  // Optional path prefix for the shared scorer's treatment and control bedGraphs.
+  std::string bedgraph_prefix;
 };
 
 struct Macs3BedCallPeakStats {
