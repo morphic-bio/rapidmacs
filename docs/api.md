@@ -88,7 +88,8 @@ reaching disk.
 `chromap::peaks::Macs3FragPeakPipelineParams`, from
 [`rapidmacs/macs3_frag_peak_pipeline.h`](../include/rapidmacs/macs3_frag_peak_pipeline.h).
 The defaults reproduce MACS3 v3.0.3 for fragment input; change only what you
-mean to.
+mean to. The command line differs in one default: it follows v3.1.0's summits
+(`byte_parity_summits = false`) for fragment files without a control.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -99,22 +100,23 @@ mean to.
 | `max_gap` | `30` | maximum gap to link in bp |
 | `effective_genome_size` | `2913022398` | hs GRCh38 |
 | `slocal_bp` / `llocal_bp` | `1000` / `10000` | local background windows |
+| `fragment_windows` | `false` | fragment-file (FRAG) window widths and, with a control, MACS3 3.1.0's FRAG summit rule; `false` gives those of BAMPE and BEDPE (see [methodology](methodology.md), window width). The iterator entry points read fragment files and always use it |
 | `keep_duplicates_all` | `false` | selects MACS3's parser-time float division for PE `--keep-dup all` control-depth scaling |
 | `scale_to_large` | `false` | depth target |
 | `no_lambda` | `false` | genome-wide background only |
-| `call_summits` | `false` | MACS3 subpeak algorithm |
+| `call_summits` | `false` | subpeak algorithm of MACS3 3.1.0 with one error corrected ([methodology](methodology.md), 8.1); `macs310_subpeaks` leaves the correction out, `macs2_subpeaks` gives MACS2's; with a fragment file and no control, also set `byte_parity_summits` to `false` |
 | `peak_caller_threads` | `1` | chromosome-level concurrency |
 | `name_prefix` | empty | peaks named `<prefix>_peak_<N>`; otherwise `peak_<N>` |
-| `byte_parity_summits` | `true` | reproduce MACS3's per-event `pos_array` summit tie-break |
+| `byte_parity_summits` | `true` | fragment files without a control: the summit rule of MACS3 3.0.4 and earlier (its per-event `pos_array` tie-break); `false` gives that of 3.0.5 and later, the command line's default |
 | `macs3_float_score_math` | `true` | MACS3's float32 p/q-table arithmetic |
 | `macs3_uint8_counts` | `true` | coerce fragment weights through uint8, as PETrackII does |
 | `frag_pileup_max_count` | `0` | cap counts for pileups, background totals, and summit endpoints, matching MACS3 `--max-count`; 0 disables |
 | `score_pseudocount` | `0.0` | `bdgcmp -p` |
 | `treatment_fragment_length_bp` | `0.0` | override the derived mean fragment length |
 
-Leave `byte_parity_summits`, `macs3_float_score_math`, and
-`macs3_uint8_counts` alone unless you have a specific reason: together they are
-what makes the output byte-identical.
+Leave `macs3_float_score_math` and `macs3_uint8_counts` alone unless you have a
+specific reason: together they are what makes the output byte-identical.
+`byte_parity_summits` chooses which MACS3 version's fragment-file summits.
 
 `Macs3FragPeakPipelinePaths` optionally names the intermediate bedGraphs
 (`treat_bdg`, `lambda_bdg`, `ppois_bdg`). Leave the fields empty to have them

@@ -1,8 +1,8 @@
 # `rapidmacs` command-line reference
 
 `rapidmacs` replaces `macs3 callpeak` for narrow peak calling. It reads
-fragments, BAMPE, BEDPE, or single-end BED and writes narrowPeak and summit
-files byte-identical to MACS3 v3.0.3.
+fragments, BAMPE, BEDPE, or single-end BED or BAM and writes narrowPeak and summit
+files byte-identical to MACS3 v3.1.0 (the README lists where v3.0.3 differs).
 
 `rapidmacs --help` prints the full flag list. This page explains what the
 flags mean and which ones you actually need.
@@ -16,7 +16,8 @@ There are two output surfaces, and which flags apply depends on which you use.
 | A fragments TSV (10x / Cell Ranger ARC / Chromap) | `-f FRAG` with `--macs3-frag-narrowpeak` / `--macs3-frag-summits` | narrowPeak + summits at the paths you name |
 | A coordinate-sorted paired-end BAM | `--preset chip` or `--preset cutrun` with `--out-prefix` | `<prefix>.narrowPeak` and companions |
 | A BEDPE file | `-f BEDPE` with `--out-prefix` | `<prefix>.narrowPeak` and companions |
-| A single-end BED tag file | `--macs-profile signac-atac` with `--macs-bed-*` | narrowPeak + summits at the paths you name |
+| Single-end reads as coordinate-sorted BED or BAM | `-f BED` or `-f BAM` with `-t`, optionally `-c`, `-n` and `--outdir` | `<outdir>/<name>_peaks.narrowPeak` and `<name>_summits.bed`, as MACS3 names them |
+| A single-end BED tag file from a Signac workflow | `--macs-profile signac-atac` with `--macs-bed-*` | narrowPeak + summits at the paths you name |
 
 ## Presets
 
@@ -68,7 +69,10 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--scale-to {small,large}` | `small` | treatment/control depth target |
 | `--to-large` | — | alias for `--scale-to large` |
 | `--nolambda` | off | genome-wide background only; skips local-window work |
-| `--call-summits` | off | MACS3's smoothed-signal subpeak algorithm; emits `1a`, `1b`, … names |
+| `--call-summits` | off | the smoothed-signal subpeak algorithm of MACS3 3.1.0 with one error corrected, or of MACS2 with `--macs2`; emits `1a`, `1b`, … names |
+| `--macs3-legacy-summits` | off | with `--call-summits`: without that correction, as MACS3 3.0.5 to 3.1.0 write them. They lose summits whose smoothed slope is exactly 0, and which ones depends on the processor ([methodology](methodology.md), section 8.1). Not with `--macs2` |
+| `--macs2` | off | MACS2 2.2.9.1: its subpeaks, and its sizes for `-g hs` (2.7e9, also the default), `mm` (1.87e9), `ce` (9e7) and `dm` (1.2e8). Everything else is the same in both. Not for FRAG, which MACS2 does not read |
+| `--min-length N`, `--max-gap N` | see below | minimum peak length and largest gap to join, by MACS's names; 0 leaves the default. The same settings as `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap`, for every input format. Single-end defaults: `--extsize` and the tag length |
 
 ## Output
 
@@ -95,12 +99,36 @@ must be inflated serially, so re-compress it with `bgzip` to use several threads
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--no-macs3-frag-summit-parity` | parity **on** | Disables byte-identical summit mode in exchange for lower memory. Diverges from MACS3 on ~2% of summit positions at PBMC scale (max ~222 bp). BED3, bedGraph, and score columns are unaffected. |
+| `--macs3-frag-summit-parity` | off | Fragment files without a control: summits as MACS3 3.0.4 and earlier place them, instead of 3.0.5 and later. No effect on other input, where RapidMACS says so: MACS3 3.0.3 and 3.1.0 agree on BAMPE, BEDPE and single-end summits, and fragment files with a control always follow 3.1.0, as does `--call-summits`. Intervals and bedGraphs are unaffected; signal and scores are those of the summit. On by default through 1.1.4; `--no-macs3-frag-summit-parity` is still accepted. |
 | `--frag-pileup-macs3-uint8-counts` | — | Coerce fragment weights through uint8 as MACS3's PETrackII does. Recommended when comparing against `macs3 pileup`. |
 | `--frag-pileup-max-count N` | 0 | Cap the count column like MACS3 `--max-count` for FRAG pileups, background totals, and summit endpoints, including the MACS3 peak pipeline and diagnostic bedGraphs. |
 
-Leave summit parity on unless you are memory-constrained and do not need
-byte-identical summits.
+Use `--macs3-frag-summit-parity` to reproduce the published paper's fragment-file
+summits, which are those of MACS3 3.0.3.
+
+## Single-end input
+
+`-t FILE -f BED` (or `-f BAM`) with `--nomodel --extsize N` calls peaks on
+single-end reads as `macs3 callpeak` does. Add `-c FILE` for a matched
+control. The files must be coordinate-sorted; one file per role.
+
+| Flag | Meaning |
+|---|---|
+| `-t FILE`, `-c FILE` | Treatment and control (`-` reads the treatment from stdin) |
+| `-f BED`, `-f BAM` | Single-end format; BED may be gzip- or BGZF-compressed |
+| `--nomodel`, `--extsize N`, `--shift N` | Required fixed extension, and the 5' shift of the treatment |
+| `-g hs` or `--effective-genome-size N` | Effective genome size |
+| `-q`, `-p`, `--keep-dup N` or `all` | As in MACS3 (`--keep-dup auto` is not implemented) |
+| `--slocal N`, `--llocal N` | Control background windows (default 1000 and 10000); without a control only `--llocal` is used |
+| `--scale-to small` or `large`, `--nolambda`, `--call-summits` | As in MACS3 |
+| `--peak-caller-threads N` | Readers for an uncompressed BED or a BAM, indexed or not, and the scoring threads |
+| `--macs-bed-load-sort` | Use the older single-end path, which collects and sorts every tag (diagnostic) |
+
+The Signac profile, fragment projection (`--input-fragments`) and the
+single-end bedGraph outputs (`--macs-bed-treat-bdg`, `--macs-bed-lambda-bdg`,
+`--macs-bed-ppois-bdg`) still use the older path. That path runs one thread,
+takes no control and reads only BED; RapidMACS says so when a flag you gave
+has no effect there.
 
 ## Single-end BED compatibility
 

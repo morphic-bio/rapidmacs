@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Single-end streaming path against frozen MACS3 3.0.3 references (3.1.0
+# writes the same files for these cases), at one and four threads; then the
+# announced unsorted fallback, stdin, and every refusal. Regenerate the references with MACS3=/path/to/macs3-3.0.3 UPDATE_GOLDENS=1.
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI="${RAPIDMACS:-${REPO_ROOT}/bin/rapidmacs}"
+GOLDEN="${REPO_ROOT}/tests/golden/single_end"
+FIX="${REPO_ROOT}/tests/fixtures"
+T_BED="${FIX}/se_ENCFF453EJM.chr21_20m_30m.trimmed.bed.gz"
+C_BED="${FIX}/se_control.chr21_20m_30m.bed.gz"
+T_BAM="${FIX}/chipseq_ENCFF686KKV.chr21_20m_30m.bam"
+C_BAM="${FIX}/chipseq_ENCFF181CXT.chr21_20m_30m.bam"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rapidmacs_single_end.XXXXXX")"
+trap 'rm -rf "${WORK}"' EXIT
+if [[ "${UPDATE_GOLDENS:-0}" == 1 && -z "${MACS3:-}" ]]; then
+  echo "ERROR: UPDATE_GOLDENS requires MACS3 pointing to original MACS3 3.0.3" >&2
+  exit 2
+fi
+if [[ -n "${MACS3:-}" ]]; then
+  [[ "$("${MACS3}" --version)" == 'macs3 3.0.3' ]]
+fi
+
+# The trimmed BED is plain text for the multi-reader cut and for shuffling.
+zcat "${T_BED}" > "${WORK}/t.bed"
+zcat "${C_BED}" > "${WORK}/c.bed"
+
+check_case() {  # name format treatment control options...
+  local name=$1 fmt=$2 t=$3 c=$4; shift 4
+  local cargs=(); [[ "${c}" != - ]] && cargs=(-c "${c}")
+  local common=(-f "${fmt}" -g hs --nomodel -q 0.05 -n se "$@")
+  if [[ -n "${MACS3:-}" && "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+    "${MACS3}" callpeak -t "${t}" "${cargs[@]}" "${common[@]}" --outdir "${WORK}/ref_${name}" \
+      >"${WORK}/ref_${name}.log" 2>&1
+    mkdir -p "${GOLDEN}/${name}"
+    cp "${WORK}/ref_${name}/se_peaks.narrowPeak" "${WORK}/ref_${name}/se_summits.bed" \
+      "${GOLDEN}/${name}/"
+  fi
+  for threads in 1 4; do
+    local out="${WORK}/${name}_t${threads}"
+    mkdir -p "${out}"
+    "${CLI}" -t "${t}" "${cargs[@]}" "${common[@]}" --outdir "${out}" \
+      --peak-caller-threads "${threads}" >"${out}/run.log" 2>&1
+    for f in se_peaks.narrowPeak se_summits.bed; do
+      if ! cmp -s "${out}/${f}" "${GOLDEN}/${name}/${f}"; then
+        echo "FAIL: single-end ${name} at ${threads} threads: ${f} differs from MACS3 3.0.3" >&2
+        exit 1
+      fi
+    done
+    grep -q "single-end treatment" "${out}/run.log" || {
+      echo "FAIL: single-end ${name} did not take the streaming path" >&2; exit 1; }
+  done
+  # MACS3 3.0.3 and 3.1.0 place the same single-end summits: the option says
+  # that it has no effect and changes nothing.
+  local out="${WORK}/${name}_opt"
+  mkdir -p "${out}"
+  "${CLI}" -t "${t}" "${cargs[@]}" "${common[@]}" --outdir "${out}" --peak-caller-threads 4 \
+    --no-macs3-frag-summit-parity >"${out}/run.log" 2>&1
+  grep -q -- "--no-macs3-frag-summit-parity has no effect on single-end input" "${out}/run.log"
+  cmp "${out}/se_peaks.narrowPeak" "${GOLDEN}/${name}/se_peaks.narrowPeak"
+  cmp "${out}/se_summits.bed" "${GOLDEN}/${name}/se_summits.bed"
+  echo "PASS: single-end ${name}, $(wc -l < "${GOLDEN}/${name}/se_peaks.narrowPeak") peaks; byte-identical at 1 and 4 threads"
+}
+
+check_case t_k1 BED "${WORK}/t.bed" - --extsize 200 --keep-dup 1
+check_case t_all_shift BED "${WORK}/t.bed" - --extsize 147 --shift -50 --keep-dup all
+check_case tc_k1 BED "${WORK}/t.bed" "${WORK}/c.bed" --extsize 200 --keep-dup 1
+check_case bam_tc BAM "${T_BAM}" "${C_BAM}" --extsize 200 --keep-dup 1
+# A genome size this small puts windows under the genome background, where a
+# boundary can leave both treatment and background unchanged.
+check_case low_t BED "${WORK}/t.bed" - --extsize 200 --keep-dup 1 -g 5000000
+check_case low_tc BED "${WORK}/t.bed" "${WORK}/c.bed" --extsize 200 --keep-dup 1 -g 5000000
+check_case bam_t_all BAM "${T_BAM}" - --extsize 200 --shift -50 --keep-dup all
+
+common=(-f BED -g hs --nomodel --extsize 200 -q 0.05 --keep-dup 1 -n se)
+# Gzip input and stdin go through one reader and give the same files.
+for src in gz stdin; do
+  out="${WORK}/src_${src}"; mkdir -p "${out}"
+  if [[ "${src}" == gz ]]; then
+    "${CLI}" -t "${T_BED}" "${common[@]}" --outdir "${out}" >"${out}/run.log" 2>&1
+  else
+    zcat "${T_BED}" | "${CLI}" -t - "${common[@]}" --outdir "${out}" >"${out}/run.log" 2>&1
+  fi
+  cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak"
+  cmp -s "${out}/se_summits.bed" "${GOLDEN}/t_k1/se_summits.bed"
+done
+echo "PASS: single-end gzip and stdin input"
+
+# Unsorted BED: announced fallback to collect and sort, same files.
+shuf --random-source=<(yes) "${WORK}/t.bed" > "${WORK}/t.shuffled.bed"
+out="${WORK}/unsorted"; mkdir -p "${out}"
+"${CLI}" -t "${WORK}/t.shuffled.bed" "${common[@]}" --outdir "${out}" --peak-caller-threads 4 \
+  >"${out}/run.log" 2>&1
+grep -q "out of coordinate order.*falling back to collect and sort" "${out}/run.log"
+grep -q "has no effect: the single-end load-and-sort path" "${out}/run.log"
+cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak"
+cmp -s "${out}/se_summits.bed" "${GOLDEN}/t_k1/se_summits.bed"
+echo "PASS: unsorted single-end BED falls back with a message and gives the same files"
+
+# Refusals: each stops and names what it refuses.
+refuse() {  # pattern args...
+  local pattern=$1; shift
+  local log="${WORK}/refuse.log"
+  if "${CLI}" "$@" --outdir "${WORK}/refuse" >"${log}" 2>&1; then
+    echo "FAIL: expected a refusal for: $*" >&2; exit 1
+  fi
+  grep -q -- "${pattern}" "${log}" || {
+    echo "FAIL: refusal for '$*' does not say '${pattern}':" >&2; cat "${log}" >&2; exit 1; }
+}
+refuse "requires --nomodel" -t "${WORK}/t.bed" -f BED -g hs --extsize 200
+refuse "keep-dup" -t "${WORK}/t.bed" -f BED -g hs --nomodel --keep-dup auto
+refuse "broad" -t "${WORK}/t.bed" -f BED -g hs --nomodel --broad
+refuse "Several single-end files" -t "${WORK}/t.bed" "${WORK}/t.bed" -f BED --nomodel
+refuse "only by the streaming path" -t "${WORK}/t.bed" -c "${WORK}/c.bed" -f BED --nomodel \
+  --macs-bed-load-sort
+refuse "Single-end BAM is read only by the streaming path" -t "${T_BAM}" -f BAM --nomodel \
+  --macs-bed-load-sort
+refuse "smaller than --extsize" -t "${WORK}/t.bed" -c "${WORK}/c.bed" -f BED --nomodel \
+  --extsize 2000 --slocal 1000
+refuse "not coordinate-sorted" -t "${WORK}/t.bed" -c "${WORK}/t.shuffled.bed" -f BED --nomodel
+refuse "expected BAM input" -t "${WORK}/t.bed" -f BAM --nomodel
+echo "PASS: single-end refusals name what they refuse"
+
+# A flag with no effect on the load-and-sort path is reported, and the call runs.
+out="${WORK}/noeffect"; mkdir -p "${out}"
+"${CLI}" -t "${WORK}/t.bed" "${common[@]}" --macs-bed-load-sort --effective-genome-size 2913022398 \
+  --outdir "${out}" >"${out}/run.log" 2>&1
+"${CLI}" -t "${WORK}/t.bed" -f BED --nomodel --extsize 200 -q 0.05 --keep-dup 1 -n se -g hs \
+  --macs-bed-load-sort --peak-caller-threads 4 --outdir "${out}" >"${out}/run2.log" 2>&1
+grep -q -- "-g/--gsize has no effect on the single-end load-and-sort path" "${out}/run2.log"
+grep -q -- "--peak-caller-threads 4 has no effect" "${out}/run2.log"
+cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak" || {
+  echo "FAIL: the load-and-sort path differs from MACS3 on the trimmed fixture" >&2; exit 1; }
+echo "PASS: flags without effect on the load-and-sort path are reported"
+
+# The two announced re-reads: long reads across a reader cut with a finite cap,
+# and a BAM whose auxiliary data holds decoy records, so the cut scan picks a wrong place.
+python3 -I "${REPO_ROOT}/tests/make_reread_inputs.py" "${WORK}/reread"
+for spec in "long.bed BED 1 again" "long.bed BED all once" "long.bam BAM 1 again" "decoy.bam BAM 1 again"; do
+  read -r file fmt cap reads <<<"${spec}"
+  for threads in 1 4 8; do
+    out="${WORK}/reread_${file}_${cap}_${threads}"; mkdir -p "${out}"
+    timeout 120 "${CLI}" -t "${WORK}/reread/${file}" -f "${fmt}" -g 10000000 --nomodel --extsize 200 \
+      -p 1e-3 --keep-dup "${cap}" -n x --outdir "${out}" --peak-caller-threads "${threads}" \
+      >"${out}/run.log" 2>&1
+    for f in x_peaks.narrowPeak x_summits.bed; do
+      test -s "${GOLDEN}/reread_${file}.${cap}/${f}"
+      cmp -s "${out}/${f}" "${GOLDEN}/reread_${file}.${cap}/${f}" || {
+        echo "FAIL: re-read ${file} cap ${cap} at ${threads} threads: ${f} differs from MACS3 3.0.3" >&2
+        exit 1; }
+    done
+    want=once; [[ "${reads}" == again && "${threads}" != 1 ]] && want=again
+    got=once; grep -q 'reading again' "${out}/run.log" && got=again
+    [[ "${got}" == "${want}" ]] || {
+      echo "FAIL: ${file} cap ${cap} at ${threads} threads was read ${got}, expected ${want}" >&2; exit 1; }
+  done
+done
+echo "PASS: both single-end re-reads are announced and give MACS3 3.0.3's files"

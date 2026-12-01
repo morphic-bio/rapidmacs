@@ -66,6 +66,25 @@ std::string DefaultWorkParent(const std::string& work_dir_parent) {
   return "/tmp";
 }
 
+// MACS3 3.0.5+ fragment files without a control (PileupV2
+// _pileup_sorted_weighted_as_list, __chrom_pair_treat_ctrl): a piece ends
+// where the treatment or the background value changes.
+void ValueChangePositions(const Macs3BdgTrack& treat, const Macs3BdgTrack& lambda,
+                          std::vector<int32_t>* out) {
+  out->clear();
+  size_t t = 0, l = 0;
+  while (t < treat.p.size() && l < lambda.p.size()) {
+    const int32_t p = std::min(treat.p[t], lambda.p[l]);
+    const bool at_t = treat.p[t] == p, at_l = lambda.p[l] == p;
+    const bool changes =
+        (at_t && (t + 1 == treat.p.size() || treat.v[t + 1] != treat.v[t])) ||
+        (at_l && (l + 1 == lambda.p.size() || lambda.v[l + 1] != lambda.v[l]));
+    if (changes) out->push_back(p);
+    t += at_t;
+    l += at_l;
+  }
+}
+
 int NormalizeThreads(int requested, size_t n_tasks) {
   if (requested < 1 || n_tasks <= 1) {
     return 1;
@@ -191,8 +210,10 @@ bool RunMacs3FragPeakPipelineFromFragments(
   workspace_params.macs3_uint8_counts = params.macs3_uint8_counts;
   workspace_params.effective_genome_size = params.effective_genome_size;
   workspace_params.llocal_bp = params.llocal_bp;
+  workspace_params.fragment_windows = params.fragment_windows;
   workspace_params.score_pseudocount = params.score_pseudocount;
-  workspace_params.byte_parity_summits = params.byte_parity_summits;
+  // With a control every retained boundary counts, in MACS3 3.0.3 and 3.1.0.
+  workspace_params.byte_parity_summits = params.byte_parity_summits || control_by_chrom != nullptr;
   workspace_params.build_treatment_local_lambda_events =
       control_by_chrom == nullptr && !params.no_lambda;
   workspace_params.capture_raw_pos_array_endpoints =
@@ -301,6 +322,7 @@ bool RunMacs3FragPeakPipelineFromFragments(
         cp.keep_duplicates_all = params.keep_duplicates_all;
         cp.scale_to_large = params.scale_to_large;
         cp.no_lambda = params.no_lambda;
+        cp.exact_windows = params.fragment_windows;
         if (consumable_control != nullptr &&
             consumable_control == control_by_chrom) {
           return FinalizeMacs3FragLambdaTracksWithControl(
@@ -411,6 +433,12 @@ bool RunMacs3FragPeakPipelineFromFragments(
       workspace.pos_array_positions[i] = workspace.pos_array_packed[i].ToVector();
       workspace.pos_array_packed[i].clear();
     }
+    if (!workspace.params.byte_parity_summits) {
+      workspace.pos_array_positions.resize(workspace.chrom_names.size());
+      for (size_t i = 0; i < workspace.chrom_names.size(); ++i)
+        ValueChangePositions(workspace.treat_tracks[i], workspace.lambda_tracks[i],
+                             &workspace.pos_array_positions[i]);
+    }
     if (!RunMacs3FragPpoisNarrowPeaksFromTracks(
             workspace.chrom_names, workspace.ppois_tracks, workspace.treat_tracks,
             workspace.lambda_tracks, threshold_cutoff, params.min_length,
@@ -418,10 +446,8 @@ bool RunMacs3FragPeakPipelineFromFragments(
             stage_profile, n_frag_rows, params.name_prefix,
             qvalue_mode,
             params.macs3_float_score_math,
-            workspace.params.byte_parity_summits
-                ? &workspace.pos_array_positions
-                : nullptr,
-            params.call_summits, params.fold_enrichment_cutoff)) {
+            &workspace.pos_array_positions,
+            SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks), params.fold_enrichment_cutoff)) {
       if (own_workdir) {
         RemoveTree(work);
       }
@@ -481,6 +507,11 @@ bool RunMacs3FragPeakPipelineFromFragments(
            i < workspace.pos_array_positions.size())
               ? &workspace.pos_array_positions[i]
               : nullptr;
+      std::vector<int32_t> value_changes;
+      if (!workspace.params.byte_parity_summits) {
+        ValueChangePositions(workspace.treat_tracks[i], workspace.lambda_tracks[i], &value_changes);
+        pap = &value_changes;
+      }
       const Macs3PackedPositions* packed =
           (workspace.params.byte_parity_summits &&
            i < workspace.pos_array_packed.size())
@@ -493,7 +524,7 @@ bool RunMacs3FragPeakPipelineFromFragments(
               params.max_gap, params.score_pseudocount, &rows_by_chrom[i], pap,
               params.macs3_float_score_math,
               qvalue_mode ? &pqtable : nullptr,
-              params.call_summits, packed)) {
+              SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks), packed)) {
         ok[i] = 0;
         continue;
       }
@@ -987,16 +1018,20 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
       workspace->pos_array_positions[i] = workspace->pos_array_packed[i].ToVector();
       workspace->pos_array_packed[i].clear();
     }
+    if (!workspace->params.byte_parity_summits) {
+      workspace->pos_array_positions.resize(workspace->chrom_names.size());
+      for (size_t i = 0; i < workspace->chrom_names.size(); ++i)
+        ValueChangePositions(workspace->treat_tracks[i], workspace->lambda_tracks[i],
+                             &workspace->pos_array_positions[i]);
+    }
     if (!RunMacs3FragPpoisNarrowPeaksFromTracks(
             workspace->chrom_names, workspace->ppois_tracks, workspace->treat_tracks,
             workspace->lambda_tracks, threshold_cutoff, params.min_length,
             params.max_gap, params.score_pseudocount, narrowpeak_out, summits_out,
             stage_profile, n_frag_rows, params.name_prefix,
             qvalue_mode, params.macs3_float_score_math,
-            workspace->params.byte_parity_summits
-                ? &workspace->pos_array_positions
-                : nullptr,
-            params.call_summits, params.fold_enrichment_cutoff)) {
+            &workspace->pos_array_positions,
+            SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks), params.fold_enrichment_cutoff)) {
       cleanup_on_fail();
       return fail("RunMacs3FragPpoisNarrowPeaks failed");
     }
@@ -1059,6 +1094,11 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
            i < workspace->pos_array_positions.size())
               ? &workspace->pos_array_positions[i]
               : nullptr;
+      std::vector<int32_t> value_changes;
+      if (!workspace->params.byte_parity_summits) {
+        ValueChangePositions(workspace->treat_tracks[i], workspace->lambda_tracks[i], &value_changes);
+        pap = &value_changes;
+      }
       if (!CollectMacs3FragNarrowPeakRowsFromTracks(
               workspace->chrom_names[i], ppois_tracks_all[i],
               workspace->treat_tracks[i],
@@ -1066,7 +1106,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
               params.max_gap, params.score_pseudocount, &rows_by_chrom[i], pap,
               params.macs3_float_score_math,
               qvalue_mode ? &pqtable : nullptr,
-              params.call_summits, i < workspace->pos_array_packed.size() ? &workspace->pos_array_packed[i] : nullptr)) {
+              SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks), i < workspace->pos_array_packed.size() ? &workspace->pos_array_packed[i] : nullptr)) {
         ok[i] = 0;
         continue;
       }

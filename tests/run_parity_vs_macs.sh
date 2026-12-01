@@ -112,6 +112,8 @@ if [[ "${FORMAT}" == FRAG ]]; then
   lib_args+=(--macs3-frag-narrowpeak "${lib_prefix}.narrowPeak"
              --macs3-frag-summits "${lib_prefix}.summits.bed"
              -p 1e-5 --bdgpeakcall-min-len 200 --bdgpeakcall-max-gap 30)
+  # MACS3 3.0.3's summits; the default follows 3.0.5 and later.
+  if [[ -z "${CONTROL}" ]]; then lib_args+=(--macs3-frag-summit-parity); fi
   macs3_args+=(-p 1e-5 --min-length 200 --max-gap 30)
 else
   lib_args+=(-q "${QVALUE}" --out-prefix "${lib_prefix}")

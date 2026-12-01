@@ -2,8 +2,8 @@
 
 RapidMACS is a C++ narrow peak caller that writes the same narrowPeak and
 summit files as `macs3 callpeak`, byte for byte on the inputs we have tested
-against MACS3 v3.0.3. It reads paired-end fragment files, BAMPE and BEDPE,
-with or without a matched control. From version 1.1 it streams
+against MACS3 v3.1.0. It reads paired-end fragment files, BAMPE and BEDPE, and
+single-end BED and BAM, with or without a matched control. It streams
 coordinate-sorted input without sorting it or keeping an entry per fragment.
 
 This image contains the `rapidmacs` program and its runtime libraries. It is
@@ -48,8 +48,12 @@ with no arguments, or with `--help`, to list every option.
 | Paired-end BAM | `-f BAMPE` | Paired-end alignments |
 | BEDPE | `-f BEDPE` | Standard BEDPE with six mate columns |
 
-Single-end reads are accepted as BED with `--nomodel`. Single-end BAM is not
-supported.
+Single-end reads are accepted as BED or BAM (`-f BED`, `-f BAM`) with
+`--nomodel` and `--extsize`.
+
+Version 1.2 changed two defaults, which now follow MACS3 v3.1.0 instead of
+v3.0.3: the summits of fragment files without a control, and `--call-summits`.
+`--macs3-frag-summit-parity` and `--macs2` give the earlier ones.
 
 ## Scope
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # -g takes hs, mm, ce, dm or a positive number, also as 2.7e9. Through 1.1.2
-# it read 2.7e9 as 2, called no peaks and exited 0.
+# it read 2.7e9 as 2, called no peaks and exited 0. Single-end calls (-f BED,
+# -f BAM) take -g too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="${RAPIDMACS:-${ROOT}/bin/rapidmacs}"
@@ -43,6 +44,17 @@ for spec in "bampe -g 2700000000 2.7e9 2.7E+9 2700000000.0" "frag -g 2700000000 
     grep -q -- "Invalid genome size for ${option}: " "${WORK}/log" ||
       fail "${input} ${option} '${value}' does not name the option"
   done
+done
+se() { "${CLI}" -f BAM -t "${FIX}/chipseq_ENCFF686KKV.chr21_20m_30m.bam" -q 0.05 --nomodel --extsize 200 -n x --outdir "${WORK}/$1" "${@:2}" >"${WORK}/log" 2>&1; }
+se plain -g 2700000000 || fail "single-end -g 2700000000"
+[[ -s "${WORK}/plain/x_peaks.narrowPeak" ]] || fail "single-end: no peaks, so it tests nothing"
+for option in -g --effective-genome-size; do for value in 2.7e9 2700000000.0; do
+  se sci "${option}" "${value}" || fail "single-end ${option} ${value}"
+  cmp "${WORK}/plain/x_peaks.narrowPeak" "${WORK}/sci/x_peaks.narrowPeak" || fail "single-end ${option} ${value} differs"
+done; done
+for value in 2.7e9x 2,700,000,000 abc "" 0 -5 0.2 nan inf; do
+  rc=0; se bad -g "${value}" || rc=$?
+  [[ "${rc}" == 2 ]] && grep -q 'Invalid genome size for -g' "${WORK}/log" || fail "single-end -g '${value}' exits ${rc}"
 done
 for name in hs mm ce dm; do run bampe -g "${name}" || fail "-g ${name}"; done
 echo "PASS: genome sizes such as 2.7e9 are read as MACS3 reads them, and the rest is refused"

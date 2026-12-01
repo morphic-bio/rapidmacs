@@ -122,7 +122,7 @@ run_one() {
           --profile-stages "${stage}")
   else
     geometry="$(fragment_mean "${INPUT}")"
-    args=("${RAPIDMACS}" -f FRAG -t "${INPUT}" -g hs -n "${NAME}"
+    args=("${RAPIDMACS}" -f FRAG --macs3-frag-summit-parity -t "${INPUT}" -g hs -n "${NAME}"
           --macs3-frag-qvalue 0.05 --frag-pileup-max-count 1
           --bdgpeakcall-min-len "${geometry}" --bdgpeakcall-max-gap "${geometry}"
           --macs3-frag-narrowpeak "${prefix}.narrowPeak"

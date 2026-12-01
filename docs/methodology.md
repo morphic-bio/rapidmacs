@@ -21,9 +21,11 @@ deliberately limited to paired-end fragments and narrow peaks. Single-end model
 building, cross-correlation-based fragment-length inference, and broad-peak
 calling are outside the implemented scope.
 
-The reference behavior is `macs3 callpeak` version 3.0.3 with the same
+The reference behavior is `macs3 callpeak` with the same
 post-alignment input, effective genome size, statistical cutoff, local-window
-settings, duplicate policy, and scaling direction. Validation is performed on
+settings, duplicate policy, and scaling direction: version 3.0.3 for the paper
+and RapidMACS through 1.1.4, version 3.1.0 from RapidMACS 1.2.0 on. The two differ in the
+summits of fragment files (§8) and in `--call-summits` (§8.1). Validation is performed on
 the final CLI products, not only on internal library objects.
 
 RapidMACS is an independent implementation of that behavior, not a port of
@@ -205,6 +207,30 @@ For every genomic run,
 L(x) = max(lambda_bg, lambda_d(x), lambda_slocal(x), lambda_llocal(x)).
 ```
 
+### 5.3 Window width
+
+A background window is centred on each fragment end. MACS2 since 2.1.0 (2014)
+and MACS3 give it these widths, and RapidMACS reproduces them for every window
+(`d`, `slocal` and `llocal`, with and without a control):
+
+| Input | Window reaches | Width for an odd `w` |
+|---|---|---|
+| BAMPE, BEDPE | `w/2` bases to each side, rounded down | `w - 1` |
+| FRAG | `w/2` rounded down to the left, the rest of `w` to the right | `w` |
+| Single-end | the same as FRAG | `w` |
+
+In every case the count is scaled for a window of `w` bases. The formats agree
+for even widths, which include the default `slocal` and `llocal`. `d` is the
+mean fragment length without its fraction, so it can be odd in a default call
+with a control. The same fragments given as BAMPE and as FRAG then have
+slightly different backgrounds, in MACS3 and in RapidMACS.
+
+Without a control, RapidMACS through v1.1.4 used the width `w` for the
+background of every format and `w - 1` for the boundaries that decide a
+summit. This affected only an odd `--llocal`.
+
+### 5.4 Merging
+
 The four already-sorted endpoint streams for each window are merged directly.
 Temporary controlled-lambda tracks use an eight-byte array-of-structures run
 representation (`int32_t end`, `float value`). Only the final maximum lambda is
@@ -289,18 +315,110 @@ positions in its internal `pos_array`. Exported bedGraph tracks can collapse
 adjacent equal-valued runs and therefore do not contain every one of these
 boundaries.
 
-Default parity mode reconstructs `pos_array` per chromosome from
+For fragment files without a control there are two rules. By default RapidMACS
+follows MACS3 3.0.5 and later: a piece ends where the scaled treatment or the
+background value changes. `--macs3-frag-summit-parity` selects the rule of
+3.0.4 and earlier, which the paper's fragment-file results use and which was
+the default through RapidMACS 1.1.4. It reconstructs `pos_array` per chromosome from
 count-duplicated treatment endpoints and the relevant local/control endpoint
 windows. For FRAG input, endpoint multiplicities use the count after
 `--frag-pileup-max-count`, just as pileups and background totals do; MACS3
 applies its equivalent `--max-count` during parsing. The reconstruction takes
 their sorted union and splits tied treatment plateaus at every
-interior position before applying MACS3's median tie rule. This mode produced
+interior position before applying MACS3's median tie rule. It produced
 zero summit-coordinate differences across 50,274 peaks in the full PBMC ATAC
 validation and byte-identical controlled-assay summit files.
 
-`--no-macs3-frag-summit-parity` disables this reconstruction and saves memory,
-but it is not used for parity or paper benchmarks.
+The option has no effect on other input, or with `--call-summits`. BAMPE, BEDPE
+and single-end peaks are divided wherever the depth of any one window changes,
+in every MACS3 version. Fragment files with a control follow 3.1.0, which
+applies the test of the scaled value to each control window before it takes
+their maximum.
+
+### 8.1 Subpeaks (`--call-summits`)
+
+**Two sets of subpeaks.** MACS2 2.2.9.1 and MACS3 through 3.0.4 write one set
+of subpeaks, MACS3 3.0.5 and 3.1.0 another, because 3.0.5 corrected five errors
+in that code:
+
+1. the square root of the threshold was added twice in the first subregion of a
+   peak;
+2. a subregion was not clipped to the left of its maximum;
+3. the pileup was padded with 20 bp on the left and none on the right, instead
+   of 10 bp on each side;
+4. the first position after a peak counted as part of it;
+5. a maximum in a gap below the cutoff was given to the first piece of the peak.
+
+RapidMACS follows 3.1.0 with one error corrected (below), 3.1.0 itself with
+`--macs3-legacy-summits`, and MACS2 2.2.9.1 with `--macs2`. For fragment files without a control the option also
+selects the 3.0.5+ summit rule, which 3.1.0 applies when no maximum survives.
+Peak intervals are the same in both sets. On three human chromosomes (11.9
+million fragments) 77% of the rows of the ArchR command and 78% of those of the
+pycisTopic command are the same in 3.0.3 and 3.1.0.
+
+**Why a program can differ from itself.** MACS decides where a maximum is from
+the sign of a smoothed derivative:
+
+1. It takes the smoothing coefficients from a singular value decomposition
+   (`numpy.linalg.pinv` in `SignalProcessing.savitzky_golay_order2_deriv1`).
+   They carry rounding errors that depend on the linear algebra library and the
+   processor.
+2. It rounds the derivative to 16 decimals and keeps only its sign. Where the
+   pileup is flat the exact derivative is 0, so the rounding errors decide
+   between plus, zero and minus.
+3. A change of that sign is a maximum, which can move, add or remove a subpeak.
+
+On perfectly flat input the rounded derivative is not 0 in 168 of 704
+combinations of width and height. The same MACS3 3.1.0 on the same input writes
+different files when OpenBLAS is told to use the kernels of another processor
+(`OPENBLAS_CORETYPE`): at a width of 73 bp, 13 and 26 of 52,618 rows change with
+those of Sandybridge and Prescott. MACS2 2.2.9.1, 3.0.3, 3.0.4 and 3.0.5 do so too,
+on a small input.
+
+**Summits that 3.0.5 and later lose.** `maxima` marks every fall of the sign by
+one or more. At a summit whose smoothed slope is exactly 0 the signs are `+ 0 -`,
+so two neighbouring positions are marked. `enforce_peakyness` takes the
+threshold of both from the minimum between them, which is the summit itself, and
+rejects both. Through 3.0.4 the summit survived, because its region was not
+clipped on the left (2 above). Since 3.0.5 it is lost, unless a rounding error
+hides the 0. The summit of a peak that loses all its marks comes from the rule
+without subpeaks. Of 80 symmetric summits, MACS2 2.2.9.1, 3.0.3 and 3.0.4 report
+80, and 3.0.5, 3.1.0 and `main` report 55, 52 or 40, depending on the processor.
+
+**What RapidMACS does by default.** It computes the slope with the integer
+weights k (the coefficients are k / sum(k²)), so that the sum over a pileup is
+exact and a slope of 0 is 0 on every machine, and it marks `+ 0 -` once. Nothing
+else differs from 3.1.0. `paper/macs3-1479c3c-summit-slope.patch` makes the same
+change in MACS3 (`main` at 1479c3c): its output is then the same with the kernels
+of four processors, and RapidMACS's default output is byte-identical to it on
+every input compared (220 generated inputs of three formats, the fixtures of all
+formats, the workflow commands, and chr1 to chr3 of a PBMC multiome sample).
+
+**What `--macs3-legacy-summits` can and cannot match.** It writes the subpeaks of
+3.1.0 as released. RapidMACS computes the coefficients directly and is
+deterministic, so it cannot match every installation of MACS there. For the
+ArchR command on the 11.9 million fragments, 598,655 of MACS3's 598,682 rows
+are equal (27 differ); RapidMACS writes 598,709 rows. This is not new: RapidMACS
+1.1.3 and MACS3 3.0.3 have 668,214 of 668,263 rows equal (49 differ).
+
+To find out whether anything else differs, the exact signals RapidMACS uses were
+given to MACS3's own routines. Number of peaks on three chromosomes in which the
+two find different maxima:
+
+| Smoothing width | Peaks | Different maxima |
+|---:|---:|---:|
+| 51 bp | 49,838 | 6,360 |
+| 60 bp | 46,654 | 3,092 |
+| 100 bp | 36,679 | 112 |
+| 171 bp | 24,179 | 132 |
+| 200 bp | 20,791 | 13 |
+
+In all 9,709, the exact derivative at the position in question is 0. Where the
+maxima are the same, the peak-shape filter gave the same result every time.
+
+Byte identity of `--call-summits` with a released MACS can therefore be stated
+only for the input and the machine it was tested on. Intervals are not affected,
+and other modes do not use this step.
 
 ## 9. Parallel execution and scaling limit
 

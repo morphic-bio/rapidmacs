@@ -54,13 +54,14 @@ run_archr() {
                   --treatment "${INPUT}" --outdir "${work}/macs3" --format BED
                   --call-summits --keep-dup all --nomodel --nolambda
                   --shift -75 --extsize 150 -q 0.1)
+  # --macs2: the subpeaks of MACS3 3.0.4 and earlier, the reference here.
   local rapid_cmd=("${RAPIDMACS}" --macs-input-format BED
                    --macs-bed-input "${INPUT}" --outdir "${work}/rapidmacs"
                    --macs-bed-peaks-out "${work}/rapidmacs/archr_peaks.narrowPeak"
                    --macs-bed-summits-out "${work}/rapidmacs/archr_summits.bed"
                    --effective-genome-size 2700000000 --qvalue 0.1 --nomodel
                    --shift -75 --extsize 150 --keep-dup all --call-summits
-                   --nolambda --llocal 10000 -n archr)
+                   --nolambda --llocal 10000 --macs2 -n archr)
   record_command "${macs_cmd[@]}"
   local macs_np="${work}/macs3/archr_peaks.narrowPeak"
   local macs_sm="${work}/macs3/archr_summits.bed"
@@ -85,8 +86,8 @@ run_pycistopic() {
                   --qvalue 0.05 --nomodel --shift 73 --extsize 146
                   --keep-dup all --call-summits --nolambda)
   local rapid_cmd=("${RAPIDMACS}" --preset cutrun -f BEDPE -t "${INPUT}"
-                   -g hs -q 0.05 --nomodel --shift 73 --extsize 146
-                   --keep-dup all --call-summits --nolambda -n pycistopic
+                   -g 2913022398 -q 0.05 --nomodel --shift 73 --extsize 146
+                   --keep-dup all --call-summits --nolambda --macs2 -n pycistopic
                    --macs3-frag-narrowpeak
                    "${work}/rapidmacs/pycistopic_peaks.narrowPeak"
                    --macs3-frag-summits

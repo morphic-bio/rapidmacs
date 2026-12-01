@@ -1,6 +1,7 @@
 #include "rapidmacs/bdgpeakcall.h"
 #include "rapidmacs/macs3_frag_workspace.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -83,9 +84,11 @@ int main() {
     Fail("--nolambda position array is not the treatment breakpoint array");
   }
 
-  // Frozen MACS3 subpeak case. The old single-summit method chooses the
-  // midpoint of the 7-read plateau (offset 113); --call-summits selects the
-  // smoothed derivative maximum at offset 105.
+  // Frozen subpeak cases. Here the smoothed slope is 0 at offset 106. MACS3
+  // 3.1.0 marks 105 and 106, and neither passes the peak-shape filter, so the
+  // summit is the midpoint of the 7-read plateau (offset 113) with and without
+  // --call-summits. The default marks the maximum once and calls 105, as 3.0.3
+  // did.
   Macs3BdgTrack ppois;
   ppois.p = {1000, 1237, 2000};
   ppois.v = {0.f, 10.f, 0.f};
@@ -108,9 +111,61 @@ int main() {
   std::vector<Macs3FragNarrowPeakRow> subpeaks;
   if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
           "chr1", ppois, treat, lambda, 5.f, 150, 0, 0.0, &subpeaks,
+          &positions, true, nullptr, chromap::peaks::kMacs310Subpeaks) ||
+      subpeaks.size() != 1 || subpeaks[0].summit != 1113) {
+    Fail("MACS3 3.1.0's peak-shape filter was not reproduced");
+  }
+  std::vector<Macs3FragNarrowPeakRow> fixed;
+  if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
+          "chr1", ppois, treat, lambda, 5.f, 150, 0, 0.0, &fixed,
           &positions, true, nullptr, true) ||
-      subpeaks.size() != 1 || subpeaks[0].summit != 1105) {
-    Fail("MACS3 call-summits derivative maximum was not reproduced");
+      fixed.size() != 1 || fixed[0].summit != 1105) {
+    Fail("a maximum with a smoothed slope of 0 was not marked once");
+  }
+  // Two symmetric summits, at every fourth window width from 50 to 130 and at
+  // three heights: the slope is exactly 0 at 1100 and at 1300, so the default
+  // marks the last position of the rise. A rounding error would move the mark.
+  for (int height : {30, 30000, 3000000}) {
+    for (int width = 50; width <= 130; width += 4) {
+      Macs3BdgTrack s2, t2, l2;
+      s2.p = {1000, 1400, 3000};
+      s2.v = {0.f, 10.f, 0.f};
+      t2.p = {1000};
+      t2.v = {0.f};
+      for (int x = 0; x < 400; ++x) {
+        const int d = std::min(std::abs(x - 100), std::abs(x - 300));
+        const float v = static_cast<float>(height / 3 + height * std::max(0, 90 - d) / 90);
+        t2.p.push_back(1001 + x);
+        t2.v.push_back(v);
+      }
+      t2.p.push_back(3000);
+      t2.v.push_back(0.f);
+      l2.p = {3000};
+      l2.v = {0.02f};
+      std::vector<Macs3FragNarrowPeakRow> both;
+      if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
+              "chr1", s2, t2, l2, 5.f, width, 0, 0.0, &both, &t2.p, true, nullptr, true) ||
+          both.size() != 2 || both[0].summit != 1099 || both[1].summit != 1299) {
+        Fail("a symmetric summit was lost or moved");
+      }
+    }
+  }
+  // The smoothed derivative has maxima at offset 55 and at 181, which is the
+  // first position after the peak. 3.1.0 leaves the second out and calls 55;
+  // with it, no maximum passes the filter.
+  Macs3BdgTrack edge_score, edge_treat, edge_lambda;
+  edge_score.p = {1000, 1181, 3000};
+  edge_score.v = {0.f, 10.f, 0.f};
+  edge_treat.p = {1000, 1014, 1028, 1046, 1069, 1083, 1094, 1097, 1119, 1151, 1181, 3000};
+  edge_treat.v = {0.f, 9.f, 12.f, 10.f, 10.f, 2.f, 4.f, 2.f, 7.f, 5.f, 10.f, 0.f};
+  edge_lambda.p = {3000};
+  edge_lambda.v = {0.02f};
+  std::vector<Macs3FragNarrowPeakRow> edge;
+  if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
+          "chr1", edge_score, edge_treat, edge_lambda, 5.f, 150, 0, 0.0, &edge,
+          &edge_treat.p, true, nullptr, true) ||
+      edge.size() != 1 || edge[0].summit != 1055) {
+    Fail("a maximum at the first position after a peak was not left out");
   }
 
   // Multiple rows for one region share a peak number and receive MACS3's

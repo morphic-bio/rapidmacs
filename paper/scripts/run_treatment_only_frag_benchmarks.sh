@@ -175,7 +175,7 @@ run_rapidmacs() {
   local dir="${OUT_ROOT}/runs/${assay}.rapidmacs.t${threads}.r${repeat}"
   mkdir -p "${dir}"
   local np="${dir}/${name}.narrowPeak" sm="${dir}/${name}.summits.bed" stage="${dir}/stages.tsv"
-  local args=("${RAPIDMACS}" -f FRAG -t "${input}" -g hs -n "${name}"
+  local args=("${RAPIDMACS}" -f FRAG --macs3-frag-summit-parity -t "${input}" -g hs -n "${name}"
               --macs3-frag-narrowpeak "${np}" --macs3-frag-summits "${sm}"
               --peak-caller-threads "${threads}" --profile-stages "${stage}")
   if [[ "${assay}" == atac ]]; then

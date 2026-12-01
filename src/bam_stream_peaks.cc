@@ -23,10 +23,53 @@ struct BamScoring {
   float floor = 0.f;
   float pseudocount = 0.f;
   unsigned fields = 0;
+  // FRAG with a control: join runs of a window whose scaled value, held at the
+  // genome background or above, is the same, before the windows meet.
+  bool join_equal_windows = false;
 };
+
+// MACS3 3.0.3 PeakDetect.__call_peaks_w_control and __call_peaks_wo_control,
+// single-end branches (MACS3/Signal/PeakDetect.py, read 2026-11-30). Totals
+// are tag counts after duplicate filtering; every scale is computed in double
+// and stored as float, as MACS3 passes it to the float pileup arguments.
+bool ConfigureSingleEndScoring(const BamStreamTracks& treatment, const BamStreamTracks* control,
+                               const Macs3FragPeakPipelineParams& pr, BamScoring* scoring) {
+  const double d = pr.single_end_extsize;
+  const double genome = double(pr.effective_genome_size);
+  const int64_t t1 = treatment.stats.fragments_retained;
+  scoring->pseudocount = pr.score_pseudocount;
+  scoring->scale[0] = 1.f;
+  if (!control) {
+    scoring->floor = float(d * double(t1) / genome);
+    scoring->fields = pr.no_lambda ? 1 : 2;
+    scoring->scale[1] = float(d / pr.llocal_bp);
+    return true;
+  }
+  const int64_t c1 = control->stats.fragments_retained;
+  if (t1 <= 0 || c1 <= 0) return false;
+  const double treat_sum = double(t1 * int64_t(pr.single_end_extsize));
+  const double control_sum = double(c1 * int64_t(pr.single_end_extsize));
+  const double ratio = treat_sum / control_sum;
+  // callpeak_cmd: with --scale-to small the larger library is scaled down.
+  const bool to_control = pr.scale_to_large ? !(t1 > c1) : t1 > c1;
+  scoring->floor = float((to_control ? control_sum : treat_sum) / genome);
+  scoring->scale[0] = to_control ? float(1.0 / ratio) : 1.f;
+  scoring->fields = 1;
+  if (pr.no_lambda) return true;
+  unsigned k = 1;
+  scoring->scale[k++] = float(to_control ? 1.0 : ratio);
+  if (pr.slocal_bp)
+    scoring->scale[k++] = float(to_control ? d / pr.slocal_bp : d / pr.slocal_bp * ratio);
+  if (pr.llocal_bp > pr.slocal_bp)
+    scoring->scale[k++] = float(to_control ? d / pr.llocal_bp : d / pr.llocal_bp * ratio);
+  scoring->fields = k;
+  return true;
+}
 
 bool ConfigureScoring(const BamStreamTracks& treatment, const BamStreamTracks* control,
                       const Macs3FragPeakPipelineParams& pr, BamScoring* scoring) {
+  if (pr.single_end_extsize > 0)
+    return ConfigureSingleEndScoring(treatment, control, pr, scoring);
   const auto count = treatment.stats.fragments_retained;
 
   scoring->fields = pr.no_lambda ? 1 : 2;
@@ -49,6 +92,7 @@ bool ConfigureScoring(const BamStreamTracks& treatment, const BamStreamTracks* c
     }
     scoring->floor = scales.floor;
     scoring->scale[0] = scales.treatment;
+    scoring->join_equal_windows = pr.fragment_windows;
     if (!pr.no_lambda) {
       unsigned k = 1;
       scoring->scale[k++] = scales.control;
@@ -90,45 +134,53 @@ class BufferedDepthRuns {
 };
 
 // The number of normalized curves is fixed for the whole chromosome.
-template <unsigned Fields, bool ExtraSummits>
+template <unsigned Fields>
 void JoinScaledCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScoring& scoring,
                       bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index) {
   std::array<std::unique_ptr<BufferedDepthRuns>, Fields> input;
   input[0].reset(new BufferedDepthRuns(tr, 0));
   for (unsigned i = 1; i < Fields; ++i)
     input[i].reset(new BufferedDepthRuns(cr ? *cr : tr, cr ? i - 1 : i));
-  std::array<float, Fields> normalized;
-  std::array<int32_t, Fields> end;
-  auto advance = [&](unsigned i) {
+  std::array<float, Fields> normalized, ahead;
+  std::array<int32_t, Fields> end, ahead_end;
+  std::array<bool, Fields> have_ahead{};
+  auto read = [&](unsigned i, int32_t* p, float* v) {
     if (!input[i]->Advance()) return false;
-    end[i] = input[i]->end();
-    normalized[i] = float(input[i]->depth()) * scoring.scale[i];
+    *p = input[i]->end();
+    *v = float(input[i]->depth()) * scoring.scale[i];
+    return true;
+  };
+  auto advance = [&](unsigned i) {
+    if (!i || !scoring.join_equal_windows) return read(i, &end[i], &normalized[i]);
+    if (have_ahead[i]) {
+      end[i] = ahead_end[i];
+      normalized[i] = ahead[i];
+    } else if (read(i, &end[i], &normalized[i])) {
+      normalized[i] = std::max(normalized[i], scoring.floor);
+    } else {
+      return false;
+    }
+    while ((have_ahead[i] = read(i, &ahead_end[i], &ahead[i]))) {
+      ahead[i] = std::max(ahead[i], scoring.floor);
+      if (ahead[i] != normalized[i]) break;
+      end[i] = ahead_end[i];
+    }
     return true;
   };
   for (unsigned i = 0; i < Fields; ++i)
     if (!advance(i)) return;
 
-  std::unique_ptr<BufferedDepthRuns> summits;
-  bool have_summit = false;
-  if (ExtraSummits) {
-    summits.reset(new BufferedDepthRuns(tr, 2));
-    have_summit = summits->Advance();
-  }
   int32_t previous = 0;
   for (;;) {
-    int32_t p = *std::min_element(end.begin(), end.end());
-    if (have_summit) p = std::min(p, summits->end());
-    const bool at_summit = have_summit && p == summits->end();
+    const int32_t p = *std::min_element(end.begin(), end.end());
     if (p > previous) {
       float b = scoring.floor;
       for (unsigned i = 1; i < Fields; ++i) b = std::max(b, normalized[i]);
-      joined->Add(p, bam_pairs::Key(normalized[0], b),
-                  parity && (!ExtraSummits || p == end[0] || at_summit), index);
+      joined->Add(p, bam_pairs::Key(normalized[0], b), parity, index);
       previous = p;
     }
     for (unsigned i = 0; i < Fields; ++i)
       if (p == end[i] && !advance(i)) return;
-    if (at_summit) have_summit = summits->Advance();
   }
 }
 
@@ -138,10 +190,12 @@ struct ScaledRun { int32_t end; float level; };
 
 class ScaledRunBlock {
  public:
-  ScaledRunBlock(const BamChromRuns& runs, unsigned field, float scale)
-      : input_(runs, field), scale_(scale) {}
+  ScaledRunBlock(const BamChromRuns& runs, unsigned field, float scale, bool join_equal = false,
+                 float floor = 0.f)
+      : input_(runs, field), scale_(scale), floor_(floor), join_equal_(join_equal) {}
   bool Ready() {
     if (cursor != limit) return true;
+    if (join_equal_) return ReadyJoined();
     int32_t ends[kRuns];
     int64_t depths[kRuns];
     const unsigned count = input_.ReadBlock(ends, depths, kRuns);
@@ -154,15 +208,51 @@ class ScaledRunBlock {
   ScaledRun *cursor = nullptr, *limit = nullptr;
  private:
   static constexpr unsigned kRuns = 128;
+  // MACS3 3.1.0 pileup_from_LRC_centers_as_list (_pileup_sorted_weighted_as_list)
+  // joins neighbouring points of one window whose scaled value, raised to the
+  // genome background, is equal. The last run stays held until the next value
+  // is known.
+  bool ReadyJoined() {
+    int32_t ends[kRuns];
+    int64_t depths[kRuns];
+    unsigned out = 0;
+    while (!out) {
+      const unsigned count = input_.ReadBlock(ends, depths, kRuns);
+      if (!count && !have_held_) return false;
+      for (unsigned i = 0; i < count; ++i) {
+        const float level = std::max(float(depths[i]) * scale_, floor_);
+        if (have_held_ && held_.level == level) {
+          held_.end = ends[i];
+        } else {
+          if (have_held_) data_[out++] = held_;
+          held_ = {ends[i], level};
+          have_held_ = true;
+        }
+      }
+      if (!count) {
+        data_[out++] = held_;
+        have_held_ = false;
+      }
+    }
+    cursor = data_;
+    limit = data_ + out;
+    return true;
+  }
   ScaledRun data_[kRuns];
+  ScaledRun held_{0, 0.f};
   BamDepthRuns input_;
-  float scale_;
+  float scale_, floor_;
+  bool join_equal_, have_held_ = false;
 };
 
 void JoinFourBlocks(const BamChromRuns& tr, const BamChromRuns& cr, const BamScoring& scoring,
                     bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index) {
-  ScaledRunBlock treatment(tr, 0, scoring.scale[0]), local(cr, 0, scoring.scale[1]),
-                 small(cr, 1, scoring.scale[2]), large(cr, 2, scoring.scale[3]);
+  const auto window = [&](unsigned field) {
+    return ScaledRunBlock(cr, field, scoring.scale[field + 1], scoring.join_equal_windows,
+                          scoring.floor);
+  };
+  ScaledRunBlock treatment(tr, 0, scoring.scale[0]), local(window(0)), small(window(1)),
+                 large(window(2));
   int32_t previous = 0;
   while (treatment.Ready() && local.Ready() && small.Ready() && large.Ready()) {
     const int32_t stop = std::min(std::min(treatment.limit[-1].end, local.limit[-1].end),
@@ -192,8 +282,7 @@ void JoinBamCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScor
                    bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index) {
   index.Clear();
   const unsigned n = scoring.fields;
-  const bool odd_summit = !cr && tr.fields == 3 && n == 2 && parity;
-  if (n == 2 && !odd_summit) {
+  if (n == 2 && !scoring.join_equal_windows) {
     // Each normalized value stays valid until its own raw run ends.
     BufferedDepthRuns treat(tr, 0), back(cr ? *cr : tr, cr ? 0 : 1);
     if (!treat.Advance() || !back.Advance()) return;
@@ -221,10 +310,10 @@ void JoinBamCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScor
     }
   }
   if (n == 4 && cr) JoinFourBlocks(tr, *cr, scoring, parity, joined, index);
-  else if (n == 4) JoinScaledCurves<4, false>(tr, cr, scoring, parity, joined, index);
-  else if (n == 3) JoinScaledCurves<3, false>(tr, cr, scoring, parity, joined, index);
-  else if (odd_summit) JoinScaledCurves<2, true>(tr, cr, scoring, parity, joined, index);
-  else JoinScaledCurves<1, false>(tr, cr, scoring, parity, joined, index);
+  else if (n == 4) JoinScaledCurves<4>(tr, cr, scoring, parity, joined, index);
+  else if (n == 3) JoinScaledCurves<3>(tr, cr, scoring, parity, joined, index);
+  else if (n == 2) JoinScaledCurves<2>(tr, cr, scoring, parity, joined, index);
+  else JoinScaledCurves<1>(tr, cr, scoring, parity, joined, index);
 }
 
 // Fold identical keys from different chromosomes into their first dictionary
@@ -319,7 +408,8 @@ class PassingBamRegion {
     // it. Zero can pass only through an explicitly negative cutoff.
     CollectMacs3FragNarrowPeakRowsFromSavedScores(
         chrom_, scores_, treat_, lambda_, -0.5f, pr_.min_length, pr_.max_gap, rows_,
-        pr_.byte_parity_summits ? &summits_ : nullptr, pr_.call_summits);
+        pr_.byte_parity_summits ? &summits_ : nullptr,
+        SubpeakRule(pr_.call_summits, pr_.macs2_subpeaks, pr_.macs310_subpeaks));
     scores_.p.clear();
     scores_.v.clear();
     treat_.p.clear();

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -15,8 +16,11 @@
 #include <string>
 #include <vector>
 
+#include "rapidmacs/bampe_stream.h"
 #include "rapidmacs/macs3_bdg_track.h"
+#include "rapidmacs/macs3_frag_peak_pipeline.h"
 #include "rapidmacs/peak_io.h"
+#include "rapidmacs/se_stream.h"
 
 namespace chromap {
 namespace peaks {
@@ -93,7 +97,14 @@ bool IsIgnorableBedLine(const std::string& line) {
          StartsWith(line, "browser");
 }
 
-bool LoadBedTags(const std::string& path, BedTagTrack* out, std::string* error) {
+double SecondsSince(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool LoadBedTags(const std::string& path, BedTagTrack* out, std::string* error,
+                 StageProfileCollector* stage_profile) {
+  const StageProfileCollector::Tick parse_t0 =
+      stage_profile ? StageProfileCollector::Now() : StageProfileCollector::Tick();
   if (out == nullptr) {
     if (error) *error = "BED tag output pointer is null";
     return false;
@@ -192,9 +203,19 @@ bool LoadBedTags(const std::string& path, BedTagTrack* out, std::string* error) 
   if (tag_len_n > 0) {
     out->detected_tag_size = static_cast<int32_t>(tag_len_sum / tag_len_n);
   }
+  StageProfileCollector::Tick sort_t0;
+  if (stage_profile) {
+    sort_t0 = StageProfileCollector::Now();
+    stage_profile->Record("se_parse_bed", parse_t0, sort_t0, line_no, out->total_tags, 0,
+                          "chromosomes=" + std::to_string(out->chroms.size()));
+  }
   for (auto& kv : out->chroms) {
     std::sort(kv.second.plus.begin(), kv.second.plus.end());
     std::sort(kv.second.minus.begin(), kv.second.minus.end());
+  }
+  if (stage_profile) {
+    stage_profile->Record("se_sort_tags", sort_t0, StageProfileCollector::Now(),
+                          out->total_tags, out->total_tags, 0, "");
   }
   return true;
 }
@@ -278,7 +299,8 @@ Macs3BdgTrack BuildSingleEndPileupTrack(const std::vector<int32_t>& plus,
                                         int64_t three_shift,
                                         int32_t rlength,
                                         float scale_factor,
-                                        float baseline_value) {
+                                        float baseline_value,
+                                        double* sort_seconds = nullptr) {
   Macs3BdgTrack out;
   const size_t n = plus.size() + minus.size();
   if (n == 0) {
@@ -296,8 +318,10 @@ Macs3BdgTrack BuildSingleEndPileupTrack(const std::vector<int32_t>& plus,
     starts.push_back(ClampCoord(static_cast<int64_t>(p) - three_shift, rlength));
     ends.push_back(ClampCoord(static_cast<int64_t>(p) + five_shift, rlength));
   }
+  const std::chrono::steady_clock::time_point sort_t0 = std::chrono::steady_clock::now();
   std::sort(starts.begin(), starts.end());
   std::sort(ends.begin(), ends.end());
+  if (sort_seconds) *sort_seconds += SecondsSince(sort_t0);
   size_t is = 0;
   size_t ie = 0;
   int32_t pileup = 0;
@@ -613,7 +637,8 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
                          const std::string& narrowpeak_out,
                          const std::string& summits_out,
                          Macs3BedCallPeakStats* stats,
-                         std::string* error_message) {
+                         std::string* error_message,
+                         StageProfileCollector* stage_profile) {
   if (stats) {
     *stats = Macs3BedCallPeakStats();
   }
@@ -660,11 +685,22 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
   }
 
   BedTagTrack tags;
-  if (!LoadBedTags(bed_input, &tags, error_message)) {
+  if (!LoadBedTags(bed_input, &tags, error_message, stage_profile)) {
     return false;
   }
   const int64_t total_tags = tags.total_tags;
+  StageProfileCollector::Tick stage_t0 =
+      stage_profile ? StageProfileCollector::Now() : StageProfileCollector::Tick();
+  // Starts the next stage's clock after recording the previous one.
+  auto record_stage = [&](const char* name, int64_t in_rows, int64_t out_rows,
+                          const std::string& notes) {
+    if (!stage_profile) return;
+    const StageProfileCollector::Tick t1 = StageProfileCollector::Now();
+    stage_profile->Record(name, stage_t0, t1, in_rows, out_rows, 0, notes);
+    stage_t0 = StageProfileCollector::Now();
+  };
   const int64_t filtered_tags = ApplyKeepDup(&tags, keep);
+  record_stage("se_keep_dup", total_tags, filtered_tags, "");
   const int32_t min_length =
       params.min_length > 0 ? params.min_length : params.extsize;
   const int32_t max_gap =
@@ -694,31 +730,53 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
   const float lambda_scale = static_cast<float>(
       static_cast<double>(params.extsize) / static_cast<double>(params.llocal_bp));
 
+  // Three passes over the chromosomes, one per track kind, so that the stage
+  // profile can time each; every track is kept to the end either way.
+  double treat_sort_s = 0.0;
+  int64_t treat_points = 0;
   for (const auto& kv : tags.chroms) {
     const BedChromTags& ch = kv.second;
     chrom_names.push_back(ch.name);
     treat_tracks.push_back(BuildSingleEndPileupTrack(
-        ch.plus, ch.minus, treat_five_shift, treat_three_shift, rlength, 1.0f, 0.0f));
+        ch.plus, ch.minus, treat_five_shift, treat_three_shift, rlength, 1.0f, 0.0f,
+        &treat_sort_s));
+    treat_points += static_cast<int64_t>(treat_tracks.back().p.size());
+  }
+  record_stage("se_treat_pileup", filtered_tags, treat_points,
+               "sort_sec=" + std::to_string(treat_sort_s));
+  double lambda_sort_s = 0.0;
+  int64_t lambda_points = 0;
+  size_t chrom_index = 0;
+  for (const auto& kv : tags.chroms) {
+    const BedChromTags& ch = kv.second;
+    const Macs3BdgTrack& treat = treat_tracks[chrom_index++];
     if (params.no_lambda) {
       Macs3BdgTrack global_lambda;
-      if (!treat_tracks.back().p.empty()) {
-        global_lambda.p.push_back(treat_tracks.back().p.back());
+      if (!treat.p.empty()) {
+        global_lambda.p.push_back(treat.p.back());
         global_lambda.v.push_back(lambda_bg);
       }
       lambda_tracks.push_back(std::move(global_lambda));
     } else {
       lambda_tracks.push_back(BuildSingleEndPileupTrack(
           ch.plus, ch.minus, lambda_five_shift, lambda_three_shift, rlength,
-          lambda_scale, lambda_bg));
+          lambda_scale, lambda_bg, &lambda_sort_s));
     }
+    lambda_points += static_cast<int64_t>(lambda_tracks.back().p.size());
+  }
+  record_stage("se_lambda_pileup", filtered_tags, lambda_points,
+               "sort_sec=" + std::to_string(lambda_sort_s));
+  int64_t ppois_points = 0;
+  for (size_t i = 0; i < chrom_names.size(); ++i) {
     Macs3BdgTrack ppois;
-    if (!BuildPpoisTrackMinMerge(treat_tracks.back(), lambda_tracks.back(), 0.0,
-                                 &ppois)) {
+    if (!BuildPpoisTrackMinMerge(treat_tracks[i], lambda_tracks[i], 0.0, &ppois)) {
       if (error_message) *error_message = "failed to build BED ppois track";
       return false;
     }
+    ppois_points += static_cast<int64_t>(ppois.p.size());
     ppois_tracks.push_back(std::move(ppois));
   }
+  record_stage("se_ppois", treat_points + lambda_points, ppois_points, "");
 
   if (!WritePairedTreatLambdaBedGraphs(params.treat_bdg, params.lambda_bdg,
                                        chrom_names, treat_tracks, lambda_tracks)) {
@@ -743,8 +801,10 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
     }
   }
 
+  record_stage("se_write_bedgraphs", 0, 0, "");
   std::map<double, double> pqtable;
   BuildMacs3PqTable(ppois_tracks, &pqtable, true);
+  record_stage("se_pq_table", ppois_points, static_cast<int64_t>(pqtable.size()), "");
   std::vector<Macs3FragNarrowPeakRow> rows;
   const float threshold =
       q_mode ? static_cast<float>(-std::log10(params.qvalue_cutoff))
@@ -759,7 +819,7 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
           !CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
               chrom_names[i], qscore, ppois_tracks[i], treat_tracks[i],
               lambda_tracks[i], threshold, min_length, max_gap, 0.0, &rows,
-              &paired_positions, false, params.call_summits)) {
+              &paired_positions, false, SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks))) {
         if (error_message) *error_message = "failed BED q-value peak collection";
         return false;
       }
@@ -767,18 +827,23 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
       if (!CollectMacs3FragNarrowPeakRowsFromTracks(
               chrom_names[i], ppois_tracks[i], treat_tracks[i], lambda_tracks[i],
               threshold, min_length, max_gap, 0.0, &rows, &paired_positions,
-              false, nullptr, params.call_summits)) {
+              false, nullptr, SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks))) {
         if (error_message) *error_message = "failed BED p-value peak collection";
         return false;
       }
     }
   }
+  // MACS's callpeak applies PeakIO.filter_fc to its peaks, with 1 as the limit.
+  FilterMacs3FragNarrowPeakRowsByFoldEnrichment(&rows, 1.0);
+  record_stage("se_call_peaks", ppois_points, static_cast<int64_t>(rows.size()), "");
+  const int64_t peak_rows = static_cast<int64_t>(rows.size());
   if (!WriteMacs3FragNarrowPeakRowsWithScoreCap(
           &rows, narrowpeak_out, summits_out, &pqtable, params.name_prefix,
           q_mode, false, true, q_mode)) {
     if (error_message) *error_message = "failed to write BED narrowPeak/summits";
     return false;
   }
+  record_stage("se_write_peaks", peak_rows, peak_rows, "");
   if (stats) {
     stats->total_tags = total_tags;
     stats->tags_after_filtering = filtered_tags;
@@ -789,6 +854,141 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
     stats->peak_count = CountLines(narrowpeak_out);
   }
   return true;
+}
+
+Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
+                                               const std::string& control,
+                                               const Macs3BedCallPeakParams& params,
+                                               int threads,
+                                               const std::string& narrowpeak_out,
+                                               const std::string& summits_out,
+                                               Macs3BedCallPeakStats* stats,
+                                               std::string* error_message,
+                                               StageProfileCollector* stage_profile) {
+  auto fail = [&](const std::string& message) {
+    if (error_message) *error_message = message;
+    return Macs3BedStreamStatus::error;
+  };
+  if (stats) *stats = Macs3BedCallPeakStats();
+  if (treatment.empty()) return fail("a single-end treatment input is required");
+  if (params.input_format != "BED" && params.input_format != "BAM")
+    return fail("single-end input must be BED or BAM, not " + params.input_format);
+  if (narrowpeak_out.empty() || summits_out.empty())
+    return fail("narrowPeak and summits outputs are required");
+  if (!params.nomodel)
+    return fail("single-end input requires --nomodel: model building is not implemented");
+  if (params.broad) return fail("--broad is not implemented for single-end input");
+  if (params.extsize < 1 || params.effective_genome_size < 1 || params.llocal_bp < 1 ||
+      params.slocal_bp < 0 || threads < 1)
+    return fail("invalid --extsize, --effective-genome-size, --slocal, --llocal or threads");
+  const bool q_mode = params.threshold_mode == Macs3FragThresholdMode::kQValue;
+  const double cutoff = q_mode ? params.qvalue_cutoff : params.pvalue_cutoff;
+  if (std::isnan(cutoff) || cutoff <= 0.0 || cutoff > 1.0)
+    return fail(q_mode ? "invalid --qvalue" : "invalid --pvalue");
+  int keep = 1;
+  std::string error;
+  if (!ResolveKeepDup(params.keep_dup, &keep, &error)) return fail(error);
+  if (!control.empty() && !params.no_lambda) {
+    // MACS3 PeakDetect asserts these and stops.
+    if (params.slocal_bp && params.extsize > params.slocal_bp)
+      return fail("--slocal " + std::to_string(params.slocal_bp) + " is smaller than --extsize " +
+                  std::to_string(params.extsize));
+    if (params.extsize > params.llocal_bp)
+      return fail("--llocal " + std::to_string(params.llocal_bp) + " is smaller than --extsize " +
+                  std::to_string(params.extsize));
+    if (params.slocal_bp > params.llocal_bp)
+      return fail("--llocal is smaller than --slocal");
+  }
+
+  SingleEndStreamParams sp;
+  sp.extsize = params.extsize;
+  sp.shift = params.shift;
+  sp.slocal = params.slocal_bp;
+  sp.llocal = params.llocal_bp;
+  sp.cap = keep;
+  sp.threads = threads;
+  sp.local_lambda = control.empty() && !params.no_lambda;
+  auto stream = [&](const std::string& path, bool is_control, SingleEndStream* out) {
+    SingleEndStreamParams p = sp;
+    p.control = is_control;
+    // Under --nolambda only the control's total is needed.
+    p.windows = !(is_control && params.no_lambda);
+    const StageProfileCollector::Tick t0 =
+        stage_profile ? StageProfileCollector::Now() : StageProfileCollector::Tick();
+    const SingleEndStreamStatus status = params.input_format == "BAM"
+                                             ? StreamSingleEndBam(path, p, out, &error)
+                                             : StreamSingleEndBed(path, p, out, &error);
+    if (stage_profile && status == SingleEndStreamStatus::ok) {
+      stage_profile->Record(is_control ? "se_stream_control" : "se_stream_treatment", t0,
+                            StageProfileCollector::Now(), out->lines, out->kept, 0,
+                            "pieces=" + std::to_string(out->pieces) +
+                                ";readers=" + std::to_string(out->readers) +
+                                ";far_tags=" + std::to_string(out->far_tags) +
+                                ";edge_tags=" + std::to_string(out->edge_tags));
+    }
+    if (status == SingleEndStreamStatus::ok) {
+      fprintf(stderr,
+              "[RapidMACS] single-end %s %s: %lld lines, %lld tags, %lld kept, total %lld; "
+              "%zu pieces, %d readers, %lld tags near cuts\n",
+              is_control ? "control" : "treatment", path.c_str(), (long long)out->lines,
+              (long long)out->tags, (long long)out->kept, (long long)out->total, out->pieces,
+              out->readers, (long long)out->edge_tags);
+    }
+    return status;
+  };
+  SingleEndStream treat, ctrl;
+  auto status = stream(treatment, false, &treat);
+  if (status == SingleEndStreamStatus::unsorted) return Macs3BedStreamStatus::unsorted;
+  if (status != SingleEndStreamStatus::ok) return fail(error);
+  if (treat.tags == 0) return fail("no single-end tags in " + treatment);
+  if (!control.empty()) {
+    status = stream(control, true, &ctrl);
+    if (status == SingleEndStreamStatus::unsorted) return Macs3BedStreamStatus::unsorted;
+    if (status != SingleEndStreamStatus::ok) return fail(error);
+    if (ctrl.tags == 0) return fail("no single-end tags in " + control);
+  }
+
+  const int32_t min_length = params.min_length > 0 ? params.min_length : params.extsize;
+  const int32_t max_gap =
+      params.max_gap > 0 ? params.max_gap : (treat.tag_size > 0 ? treat.tag_size : params.extsize);
+  Macs3FragPeakPipelineParams pr;
+  pr.threshold_mode = params.threshold_mode;
+  pr.qvalue_cutoff = params.qvalue_cutoff;
+  pr.bdgpeakcall_cutoff = static_cast<float>(-std::log10(params.pvalue_cutoff > 0.0
+                                                              ? params.pvalue_cutoff
+                                                              : 1.0));
+  pr.cutoff_is_qvalue = false;
+  pr.macs3_float_score_math = true;
+  pr.min_length = min_length;
+  pr.max_gap = max_gap;
+  pr.effective_genome_size = params.effective_genome_size;
+  pr.slocal_bp = params.slocal_bp;
+  pr.llocal_bp = params.llocal_bp;
+  pr.scale_to_large = params.scale_to_large;
+  pr.no_lambda = params.no_lambda;
+  pr.call_summits = params.call_summits;
+  pr.macs2_subpeaks = params.macs2_subpeaks;
+  pr.macs310_subpeaks = params.macs310_subpeaks;
+  pr.peak_caller_threads = threads;
+  // MACS3 3.0.3 and 3.1.0 both divide a single-end peak wherever the depth of
+  // any one window changes (se_all_in_one_pileup, se_all_in_one_pileup_max3),
+  // so one summit rule serves both.
+  pr.byte_parity_summits = true;
+  pr.name_prefix = params.name_prefix;
+  pr.single_end_extsize = params.extsize;
+  if (!CallBamStreamPeaks(&treat.tracks, control.empty() ? nullptr : &ctrl.tracks, pr,
+                          narrowpeak_out, summits_out, stage_profile, &error))
+    return fail(error);
+  if (stats) {
+    stats->total_tags = treat.tags;
+    stats->tags_after_filtering = treat.total;
+    stats->detected_tag_size = treat.tag_size;
+    stats->resolved_min_length = min_length;
+    stats->resolved_max_gap = max_gap;
+    stats->keep_dup_max = keep;
+    stats->peak_count = CountLines(narrowpeak_out);
+  }
+  return Macs3BedStreamStatus::ok;
 }
 
 }  // namespace peaks

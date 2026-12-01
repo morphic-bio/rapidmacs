@@ -404,13 +404,13 @@ void TrackFromSortedSpanEndpoints(
 void TrackFromSortedEndpointWindowsUnclamped(
     const std::vector<WeightedEndpoint>& starts,
     const std::vector<WeightedEndpoint>& ends, int32_t window_bp,
-    Macs3BdgTrack* out) {
+    bool fragment_windows, Macs3BdgTrack* out) {
   out->p.clear();
   out->v.clear();
   if (window_bp < 1 || starts.empty() || starts.size() != ends.size()) return;
 
   const int32_t half = window_bp / 2;
-  const int32_t right_shift = window_bp - half;
+  const int32_t right_shift = fragment_windows ? window_bp - half : half;
   size_t ss = 0, se = 0, es = 0, ee = 0;
   const size_t n = starts.size();
   auto source_pos = [&](int source, size_t index) {
@@ -825,18 +825,20 @@ void MergeSortedEndpoints(const std::vector<WeightedEndpoint>& starts,
 class WindowRunStream {
  public:
   WindowRunStream(const std::vector<WeightedEndpoint>& u, int32_t window_bp,
-                  int32_t reference_length, float scale, float baseline)
-      : WindowRunStream(u.data(), u.size(), window_bp, reference_length, scale, baseline) {}
+                  int32_t reference_length, float scale, float baseline, bool exact = false)
+      : WindowRunStream(u.data(), u.size(), window_bp, reference_length, scale, baseline, exact) {}
   WindowRunStream(const WeightedEndpoint* u, size_t n, int32_t window_bp,
-                  int32_t reference_length, float scale, float baseline)
+                  int32_t reference_length, float scale, float baseline, bool exact = false)
       : u_(u),
         n_(n),
-        half_(window_bp / 2),
+        left_(window_bp / 2),
+        right_(exact ? window_bp - window_bp / 2 : window_bp / 2),
         ref_(reference_length),
         scale_(scale),
-        baseline_(baseline) {
-    a_pos_ = n_ > 0 ? Clamp(static_cast<int64_t>(u_[0].pos) - half_) : kEnd;
-    b_pos_ = n_ > 0 ? Clamp(static_cast<int64_t>(u_[0].pos) + half_) : kEnd;
+        baseline_(baseline),
+        join_equal_(exact) {
+    a_pos_ = n_ > 0 ? Clamp(static_cast<int64_t>(u_[0].pos) - left_) : kEnd;
+    b_pos_ = n_ > 0 ? Clamp(static_cast<int64_t>(u_[0].pos) + right_) : kEnd;
   }
 
   bool failed() const { return failed_; }
@@ -859,7 +861,7 @@ class WindowRunStream {
       const int64_t ev = take_a ? w : -static_cast<int64_t>(w);
       const size_t nx = ic + 1;
       const int64_t cand_raw = static_cast<int64_t>(u_[nx < n ? nx : last].pos) +
-                               (take_a ? -half_ : half_);
+                               (take_a ? -left_ : right_);
       const int32_t cand = nx < n ? Clamp(cand_raw) : kEnd;
       ia_ += take_a ? 1 : 0;
       ib_ += take_a ? 0 : 1;
@@ -874,7 +876,7 @@ class WindowRunStream {
         }
         z_ += static_cast<double>(gd_);
         gd_ = 0;
-        if (have_cur_ && z_ == pre_z_) {
+        if (have_cur_ && SameRun()) {
           cur_.end = pos;
         } else {
           if (have_cur_) out[k++] = Scale(cur_);
@@ -908,7 +910,7 @@ class WindowRunStream {
     while ((ia_ < n_ || ib_ < n_) && !released) {
       const int32_t pos = a_pos_ < b_pos_ ? a_pos_ : b_pos_;
       if (pos != previous_pos_) {
-        if (have_cur_ && z_ == pre_z_) {
+        if (have_cur_ && SameRun()) {
           cur_.end = pos;
         } else {
           if (have_cur_) {
@@ -924,12 +926,12 @@ class WindowRunStream {
       while (a_pos_ == pos && ia_ < n_) {
         delta += u_[ia_].weight;
         ++ia_;
-        a_pos_ = ia_ < n_ ? Clamp(static_cast<int64_t>(u_[ia_].pos) - half_) : kEnd;
+        a_pos_ = ia_ < n_ ? Clamp(static_cast<int64_t>(u_[ia_].pos) - left_) : kEnd;
       }
       while (b_pos_ == pos && ib_ < n_) {
         delta -= u_[ib_].weight;
         ++ib_;
-        b_pos_ = ib_ < n_ ? Clamp(static_cast<int64_t>(u_[ib_].pos) + half_) : kEnd;
+        b_pos_ = ib_ < n_ ? Clamp(static_cast<int64_t>(u_[ib_].pos) + right_) : kEnd;
       }
       if (delta < std::numeric_limits<int32_t>::min() ||
           delta > std::numeric_limits<int32_t>::max()) {
@@ -966,13 +968,22 @@ class WindowRunStream {
     const float scaled = static_cast<float>(r.value * scale_);
     return LocalBdgRun(r.end, std::max(scaled, baseline_));
   }
+  // MACS3's PETrackI windows join points of equal depth. Its FRAG windows
+  // (3.1.0 _pileup_sorted_weighted_as_list) join points whose scaled value,
+  // raised to the genome background, is equal.
+  bool SameRun() const {
+    return z_ == pre_z_ ||
+           (join_equal_ && Scale(LocalBdgRun(0, Quantize5Float(z_))).value ==
+                               Scale(LocalBdgRun(0, Quantize5Float(pre_z_))).value);
+  }
 
   const WeightedEndpoint* u_;
   size_t n_;
-  int32_t half_;
+  int32_t left_, right_;
   int32_t ref_;
   float scale_;
   float baseline_;
+  bool join_equal_;
   size_t ia_ = 0, ib_ = 0;
   int32_t a_pos_ = kEnd, b_pos_ = kEnd;
   double z_ = 0.0;
@@ -1840,10 +1851,11 @@ bool AddFragmentToChromEvents(const Macs3FragWorkspaceParams& params,
 
   if (params.build_treatment_local_lambda_events) {
     const int32_t half = params.llocal_bp / 2;
+    const int32_t width = params.fragment_windows ? params.llocal_bp : 2 * half;
     const int32_t ll = start - half;
-    const int32_t rl = ll + params.llocal_bp;
+    const int32_t rl = ll + width;
     const int32_t lr = end - half;
-    const int32_t rr = lr + params.llocal_bp;
+    const int32_t rr = lr + width;
     ev.lambda_end_window_events.push_back(Macs3FragEvent{ll, w});
     ev.lambda_end_window_events.push_back(Macs3FragEvent{rl, -w});
     ev.lambda_end_window_events.push_back(Macs3FragEvent{lr, w});
@@ -1962,7 +1974,7 @@ bool BuildMacs3FragTracksFromSortedFragments(
       TrackFromSortedSpanEndpoints(starts, ends, &workspace->treat_tracks[i]);
       if (params.build_treatment_local_lambda_events) {
         TrackFromSortedEndpointWindowsUnclamped(
-            starts, ends, params.llocal_bp, &ctrl_raw_tracks[i]);
+            starts, ends, params.llocal_bp, params.fragment_windows, &ctrl_raw_tracks[i]);
       }
     }
 
@@ -2302,12 +2314,14 @@ static bool FinalizeLambdaTracksWithControlImpl(
     }
     return true;
   }
+  // The two diagnostic structures know only the half-width rule.
+  const bool exact = control_params.exact_windows;
   const bool lazy_control_windows =
-      EnvValueIsOne("RAPIDMACS_LAZY_CONTROL_WINDOWS");
+      !exact && EnvValueIsOne("RAPIDMACS_LAZY_CONTROL_WINDOWS");
   // Diagnostic: build the window, maximum and union tracks one after another
   // (the original structure) instead of the fused single pass.
   const bool unfused_control_windows =
-      EnvValueIsOne("RAPIDMACS_UNFUSED_CONTROL_WINDOWS");
+      !exact && EnvValueIsOne("RAPIDMACS_UNFUSED_CONTROL_WINDOWS");
   const bool profile_control_windows =
       EnvValueIsOne("RAPIDMACS_CONTROL_WINDOWS_PROFILE");
   std::vector<double> end_sort_seconds;
@@ -2377,13 +2391,13 @@ static bool FinalizeLambdaTracksWithControlImpl(
       ControlBlockProfile::Clock::time_point sweep_start;
       if (profile) sweep_start = ControlBlockProfile::Clock::now();
       WindowRunStream d_stream(endpoints, d_window, control_ch.reference_length,
-                               ctrl_depth_scale, lambda_bg);
+                               ctrl_depth_scale, lambda_bg, exact);
       WindowRunStream s_stream(
           endpoints, have_slocal ? control_params.slocal_bp : 1,
-          control_ch.reference_length, slocal_scale, lambda_bg);
+          control_ch.reference_length, slocal_scale, lambda_bg, exact);
       WindowRunStream l_stream(endpoints, workspace->params.llocal_bp,
                                control_ch.reference_length, llocal_scale,
-                               lambda_bg);
+                               lambda_bg, exact);
       WindowRunStream* streams[3];
       int k = 0;
       streams[k++] = &d_stream;
@@ -2677,7 +2691,7 @@ bool FinalizeMacs3FragPosArrayPositions(Macs3FragPeakWorkspace* workspace,
         std::move(workspace->pos_array_starts_capture[i]),
         std::move(workspace->pos_array_ends_capture[i]),
         workspace->params.llocal_bp,
-        &workspace->pos_array_positions[i]);
+        &workspace->pos_array_positions[i], workspace->params.fragment_windows);
     std::vector<int32_t>().swap(workspace->pos_array_starts_capture[i]);
     std::vector<int32_t>().swap(workspace->pos_array_ends_capture[i]);
   }
@@ -2937,7 +2951,7 @@ bool BuildBamStreamTracks(const BamStreamTracks& treatment, const BamStreamTrack
       ExpandBamRuns(&local, &raw);
       BuildLambdaTrackFromTreatAndControl(treat.p, raw, &lambda, false, nullptr);
       if (packed) {
-        ScaledBamRuns summit(tr, tr.fields == 3 ? 2 : 1, 1.f, 0.f);
+        ScaledBamRuns summit(tr, 1, 1.f, 0.f);
         size_t k = 0;
         LocalBdgRun r;
         auto add = [&](int32_t p) {

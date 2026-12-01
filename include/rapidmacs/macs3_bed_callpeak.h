@@ -5,6 +5,7 @@
 #include <string>
 
 #include "rapidmacs/bdgpeakcall.h"
+#include "rapidmacs/stage_profile.h"
 
 namespace chromap {
 namespace peaks {
@@ -23,9 +24,19 @@ struct Macs3BedCallPeakParams {
   std::string keep_dup = "1";
   bool broad = false;
   double broad_cutoff = 0.1;
+  // Single-end input format for the streaming path: BED or BAM.
+  std::string input_format = "BED";
+  // Control windows (streaming path only): MACS3 --slocal; --llocal above.
+  int32_t slocal_bp = 1000;
+  // MACS3 --scale-to large (streaming path with a control).
+  bool scale_to_large = false;
   // Use only the genome-wide background lambda, matching MACS3 --nolambda.
   bool no_lambda = false;
   bool call_summits = false;
+  // With call_summits: the subpeaks of MACS2 2.2.9.1 (and MACS3 through 3.0.4).
+  bool macs2_subpeaks = false;
+  // With call_summits: as MACS3 3.0.5 to 3.1.0 (see Macs3FragPeakPipelineParams).
+  bool macs310_subpeaks = false;
   std::string name_prefix;
   std::string treat_bdg;
   std::string lambda_bdg;
@@ -64,7 +75,23 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
                          const std::string& narrowpeak_out,
                          const std::string& summits_out,
                          Macs3BedCallPeakStats* stats,
-                         std::string* error_message);
+                         std::string* error_message,
+                         StageProfileCollector* stage_profile = nullptr);
+
+enum class Macs3BedStreamStatus { ok, unsorted, error };
+
+// Single-end BED through the v1.1 streaming engine: no sort of sorted input
+// and no per-read array. `control` may be empty. Returns `unsorted` before writing anything when an input is not
+// coordinate-sorted; the caller decides on the announced fallback.
+Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
+                                               const std::string& control,
+                                               const Macs3BedCallPeakParams& params,
+                                               int threads,
+                                               const std::string& narrowpeak_out,
+                                               const std::string& summits_out,
+                                               Macs3BedCallPeakStats* stats,
+                                               std::string* error_message,
+                                               StageProfileCollector* stage_profile = nullptr);
 
 }  // namespace peaks
 }  // namespace chromap

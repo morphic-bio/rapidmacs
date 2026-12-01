@@ -39,6 +39,9 @@ struct FragmentInputStats {
   int64_t fragments_retained = 0;
   int64_t duplicates_removed = 0;
   int64_t records_skipped = 0;
+  // Fragment files: rows and the sum of their lengths, without the counts.
+  int64_t rows_parsed = 0;
+  int64_t row_bp_parsed = 0;
 };
 
 // Reads a 5-column barcoded or 7-column Chromap bulk tab-separated fragments

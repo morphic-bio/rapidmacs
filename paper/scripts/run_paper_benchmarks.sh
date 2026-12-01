@@ -129,7 +129,9 @@ run_rapidmacs() {
               --profile-stages "${stage_file}")
   if [[ -n "${control}" ]]; then args+=(-c "${control}"); fi
   if [[ "${assay}" == atac ]]; then
-    args+=(--macs3-frag-narrowpeak "${prefix}.narrowPeak"
+    # MACS3 3.0.3's summits; the default follows 3.0.5 and later.
+    args+=(--macs3-frag-summit-parity
+           --macs3-frag-narrowpeak "${prefix}.narrowPeak"
            --macs3-frag-summits "${prefix}.summits.bed" -p 1e-5
            --bdgpeakcall-min-len 200 --bdgpeakcall-max-gap 30)
   else

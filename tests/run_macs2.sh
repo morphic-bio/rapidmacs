@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# --macs2: the subpeaks and genome-size names of MACS2 2.2.9.1; the subpeaks of
+# the default and of --macs3-legacy-summits; and the length options, by
+# RapidMACS's and MACS's names, for every format. The references are MACS2's,
+# MACS3 3.1.0's, and for the default subpeaks those of MACS3 main (1479c3c) with
+# paper/macs3-1479c3c-summit-slope.patch. Regenerate them with
+#   UPDATE_GOLDENS=1 MACS2=/path/to/macs2-2.2.9.1 MACS3_310=/path/to/macs3-3.1.0 \
+#     MACS3_FIXED=/path/to/patched/macs3
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI="${RAPIDMACS:-${ROOT}/bin/rapidmacs}"
+GOLDEN="${ROOT}/tests/golden/macs2"
+FIX="${ROOT}/tests/fixtures"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rapidmacs_macs2.XXXXXX")"
+trap 'rm -rf "${WORK}"' EXIT
+fail() { echo "FAIL: macs2: $*" >&2; exit 1; }
+if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+  [[ "$("${MACS2:?}" --version 2>&1)" == 'macs2 2.2.9.1' && "$("${MACS3_310:?}" --version)" == 'macs3 3.1.0' && -x "${MACS3_FIXED:?}" ]]
+fi
+zcat "${FIX}/pe_fragments_t.chr21_20m_24m.bedpe.gz" > "${WORK}/t.bedpe"
+zcat "${FIX}/pe_fragments_c.chr21_20m_24m.bedpe.gz" > "${WORK}/c.bedpe"
+zcat "${FIX}/se_ENCFF453EJM.chr21_20m_30m.trimmed.bed.gz" > "${WORK}/t.bed"
+zcat "${FIX}/se_control.chr21_20m_30m.bed.gz" > "${WORK}/c.bed"
+cp "${FIX}/chipseq_ENCFF686KKV.chr21_20m_30m.bam" "${WORK}/t.bam"
+cp "${FIX}/chipseq_ENCFF181CXT.chr21_20m_30m.bam" "${WORK}/c.bam"
+cd "${WORK}"
+
+# case NAME REFERENCE FORMAT CONTROL RAPID-EXTRA -- shared arguments
+check_case() {
+  local name=$1 ref=$2 fmt=$3 ctl=$4 extra=$5; shift 6
+  local x=bam args=(); case "${fmt}" in BEDPE) x=bedpe ;; BED) x=bed ;; esac
+  args=(-f "${fmt}" -t "t.${x}"); [[ "${ctl}" == c ]] && args+=(-c "c.${x}")
+  [[ "${fmt}" == BED || "${fmt}" == BAM ]] && args+=(--nomodel --extsize 200)
+  if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+    local program="${MACS2}"
+    case "${ref}" in 3.1.0) program="${MACS3_310}" ;; fixed) program="${MACS3_FIXED}" ;; esac
+    "${program}" callpeak "${args[@]}" "$@" -n x --outdir "ref_${name}" >ref.log 2>&1 || fail "reference for ${name}"
+    mkdir -p "${GOLDEN}/${name}"; cp "ref_${name}"/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/${name}/"
+  fi
+  [[ -s "${GOLDEN}/${name}/x_peaks.narrowPeak" ]] || fail "${name}: the reference has no peaks"
+  local t out files; for t in 1 8; do
+    out="${name}_${t}"; mkdir -p "${out}"; files=(--outdir "${out}")
+    [[ "${fmt}" == BAMPE || "${fmt}" == BEDPE ]] && files=(--macs3-frag-narrowpeak "${out}/x_peaks.narrowPeak" --macs3-frag-summits "${out}/x_summits.bed")
+    "${CLI}" "${args[@]}" "$@" ${extra} -n x "${files[@]}" --peak-caller-threads "${t}" >"${out}/log" 2>&1 || fail "${name}: exit $?"
+    cmp "${out}/x_peaks.narrowPeak" "${GOLDEN}/${name}/x_peaks.narrowPeak" &&
+      cmp "${out}/x_summits.bed" "${GOLDEN}/${name}/x_summits.bed" || fail "${name} differs from ${ref} at ${t} threads"
+  done
+  echo "PASS: ${name} equals ${ref}, $(wc -l < "${GOLDEN}/${name}/x_peaks.narrowPeak") rows"
+}
+for fmt in BAMPE BEDPE BED BAM; do
+  for ctl in t c; do
+    check_case "${fmt}_${ctl}_subpeaks" MACS2 "${fmt}" "${ctl}" --macs2 -- -g hs -q 0.05 --keep-dup all --call-summits
+  done
+done
+check_case BED_archr MACS2 BED t --macs2 -- -g hs -q 0.1 --keep-dup all --call-summits --nolambda --shift -75
+check_case BEDPE_pycistopic MACS2 BEDPE t --macs2 -- -g hs -q 0.05 --keep-dup all --call-summits --nolambda
+check_case BEDPE_many_subpeaks MACS2 BEDPE t --macs2 -- -g 12000000 -p 0.05 --keep-dup all --call-summits --nolambda --min-length 200 --max-gap 150
+for g in hs mm ce dm; do check_case "BEDPE_g_${g}" MACS2 BEDPE c --macs2 -- -g "${g}" -p 0.01 --keep-dup 1; done
+# Without --macs2 the subpeaks follow 3.1.0, with one error corrected unless
+# --macs3-legacy-summits is given. Every format has a case that separates the
+# three sets.
+for spec in "BAMPE t -g hs -q 0.05 --min-length 100" "BEDPE t -g hs -q 0.05" "BEDPE c -g hs -q 0.05" "BED t -g hs -q 0.05" \
+            "BED c -g hs -p 0.05 --min-length 150 --max-gap 75" "BAM t -g hs -p 0.05" "BAM c -g hs -p 0.05"; do
+  read -r fmt ctl shared <<<"${spec}"; name="${fmt}_${ctl}"
+  # shellcheck disable=SC2086
+  check_case "${name}_summits_310" 3.1.0 "${fmt}" "${ctl}" --macs3-legacy-summits -- ${shared} --keep-dup all --call-summits
+  # shellcheck disable=SC2086
+  check_case "${name}_summits_fixed" fixed "${fmt}" "${ctl}" "" -- ${shared} --keep-dup all --call-summits
+  ! cmp -s "${GOLDEN}/${name}_summits_310/x_summits.bed" "${GOLDEN}/${name}_summits_fixed/x_summits.bed" ||
+    fail "${name}: the default and --macs3-legacy-summits are not separated"
+done
+check_case BEDPE_default_subpeaks 3.1.0 BEDPE c --macs3-legacy-summits -- -g hs -q 0.05 --keep-dup all --call-summits
+! cmp -s "${GOLDEN}/BEDPE_default_subpeaks/x_summits.bed" "${GOLDEN}/BEDPE_c_subpeaks/x_summits.bed" || fail "the two versions are not separated"
+# The older single-end path, the paths that also write bedGraphs, and no other
+# options: a plain --call-summits is the default rule everywhere.
+for rule in fixed 310; do
+  flag=(); [[ "${rule}" == 310 ]] && flag=(--macs3-legacy-summits)
+  "${CLI}" --macs-bed-input t.bed --macs-input-format BED --macs-bed-load-sort --nomodel --extsize 200 --keep-dup all --qvalue 0.05 \
+    --effective-genome-size 2913022398 --call-summits "${flag[@]}" --outdir "ls_${rule}" -n x >log 2>&1 || fail "load-and-sort path: exit $?"
+  cmp "ls_${rule}/x_peaks.narrowPeak" "${GOLDEN}/BED_t_summits_${rule}/x_peaks.narrowPeak" || fail "load-and-sort path: ${rule} subpeaks"
+  "${CLI}" -f BEDPE -t t.bedpe -c c.bedpe -g hs -q 0.05 --keep-dup all --call-summits "${flag[@]}" -n x \
+    --frag-lambda-bdg l.bdg --macs3-frag-narrowpeak np --macs3-frag-summits sm >log 2>&1 || fail "path with a bedGraph: exit $?"
+  cmp np "${GOLDEN}/BEDPE_c_summits_${rule}/x_peaks.narrowPeak" || fail "path with a bedGraph: ${rule} subpeaks"
+done
+echo "PASS: the older single-end path and the path with a bedGraph take both rules"
+# Length options; MACS2 and MACS3 agree on them.
+for fmt in BAMPE BEDPE BED BAM; do
+  length=400 gap=300; [[ "${fmt}" == BED ]] && length=250 gap=2000
+  check_case "${fmt}_length" 3.1.0 "${fmt}" c "" -- -g hs -p 0.01 --keep-dup 1 --min-length "${length}"
+  check_case "${fmt}_gap" 3.1.0 "${fmt}" c "" -- -g hs -p 0.01 --keep-dup 1 --max-gap "${gap}"
+  check_case "${fmt}_zero" 3.1.0 "${fmt}" c "" -- -g hs -p 0.01 --keep-dup 1 --min-length 0 --max-gap 0
+  for k in length gap; do
+    ! cmp -s "${GOLDEN}/${fmt}_${k}/x_peaks.narrowPeak" "${GOLDEN}/${fmt}_zero/x_peaks.narrowPeak" ||
+      fail "${fmt}_${k} is the same as the default, so it tests nothing"
+  done
+done
+check_case BED_both_subpeaks MACS2 BED c --macs2 -- -g hs -p 0.01 --keep-dup 1 --min-length 150 --max-gap 75 --call-summits
+
+# RapidMACS's longer names are the same settings.
+for fmt in BAMPE BED; do
+  x=bam; [[ "${fmt}" == BED ]] && x=bed
+  base=(-f "${fmt}" -t "t.${x}" -c "c.${x}" -g hs -p 0.01 --keep-dup 1 -n x); files=(--macs3-frag-narrowpeak long.np --macs3-frag-summits long.sm)
+  [[ "${fmt}" == BED ]] && { base+=(--nomodel --extsize 200); files=(--outdir long); }
+  length=400; [[ "${fmt}" == BED ]] && length=250
+  "${CLI}" "${base[@]}" --bdgpeakcall-min-len "${length}" "${files[@]}" >log 2>&1 || fail "${fmt} --bdgpeakcall-min-len"
+  got=long.np; [[ "${fmt}" == BED ]] && got=long/x_peaks.narrowPeak
+  cmp "${got}" "${GOLDEN}/${fmt}_length/x_peaks.narrowPeak" || fail "${fmt}: --bdgpeakcall-min-len and --min-length differ"
+done
+# The Signac profile drops regions with a fold enrichment below 1, as MACS does.
+signac=(--nomodel --extsize 200 --shift -100 --llocal 10000 --keep-dup 1 -p 0.1)
+if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+  "${MACS2}" callpeak -t t.bed -f BED -g 2700000000 "${signac[@]}" -n x --outdir ref_signac >ref.log 2>&1
+  mkdir -p "${GOLDEN}/signac_p"; cp ref_signac/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/signac_p/"
+fi
+"${CLI}" --macs-profile signac-atac --macs-input-format BED --macs-bed-input t.bed -p 0.1 -n x --outdir sig \
+  --macs-bed-peaks-out sig.np --macs-bed-summits-out sig.sm --macs-bed-summary sig.tsv >log 2>&1
+cmp sig.np "${GOLDEN}/signac_p/x_peaks.narrowPeak" && cmp sig.sm "${GOLDEN}/signac_p/x_summits.bed" || fail "Signac profile with -p 0.1"
+echo "PASS: the Signac profile with -p 0.1 equals MACS2, $(wc -l < sig.np) rows"
+# The Signac profile and the older single-end path take them too.
+"${CLI}" --macs-bed-input t.bed --macs-input-format BED --macs-bed-load-sort --nomodel --extsize 200 --qvalue 0.05 --keep-dup 1 \
+  --outdir ls0 -n x >log 2>&1; "${CLI}" --macs-bed-input t.bed --macs-input-format BED --macs-bed-load-sort --nomodel --extsize 200 \
+  --qvalue 0.05 --keep-dup 1 --min-length 400 --outdir ls1 -n x >log 2>&1
+awk '$3-$2 >= 400' ls0/x_peaks.narrowPeak | cut -f1-3 | cmp - <(cut -f1-3 ls1/x_peaks.narrowPeak) || fail "load-and-sort path: --min-length 400"
+[[ "$(wc -l < ls1/x_peaks.narrowPeak)" -lt "$(wc -l < ls0/x_peaks.narrowPeak)" ]] || fail "load-and-sort path: --min-length tests nothing"
+echo "PASS: the length options reach every path under both names"
+
+refuse() { local pattern=$1 rc=0; shift; "${CLI}" "$@" >log 2>&1 || rc=$?; [[ "${rc}" == 2 ]] && grep -q -- "${pattern}" log || fail "$*: exit ${rc}, message $(tail -1 log)"; }
+awk 'BEGIN{OFS="\t"}{print $1,$2,$3,"b",1}' t.bedpe > t.frag
+refuse "MACS2 has no fragment-file input" -f FRAG -t t.frag -g hs --macs2 --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --macs2 --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
+"${CLI}" -f BEDPE -t t.bedpe -g hs --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+grep -q -- "--macs3-legacy-summits has no effect without --call-summits" log || fail "no message for --macs3-legacy-summits alone"
+"${CLI}" -f BEDPE -t t.bedpe -g hs --call-summits --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+! grep -q "no effect" log || fail "a message that --macs3-legacy-summits has no effect where it has one"
+refuse "not available for single-end input" -f BED -t t.bed -g hs --nomodel --bdgpeakcall-max-gap 0
+for o in --min-length --max-gap --bdgpeakcall-min-len --bdgpeakcall-max-gap; do for v in 1e3 10x abc "" -5; do
+  refuse "Invalid value for ${o}: ${v}" -f BAMPE -t t.bam -g hs "${o}" "${v}" --macs3-frag-narrowpeak a --macs3-frag-summits b; done; done
+for spec in "hs 2700000000" "mm 1870000000" "ce 90000000" "dm 120000000" "5e6 5000000"; do
+  read -r g size <<<"${spec}"; for order in "--macs2 -g ${g}" "-g ${g} --macs2"; do
+    "${CLI}" -f BEDPE -t t.bedpe ${order} -p 0.01 --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+    grep -q "effective genome size ${size}\$" log || fail "${order} does not report ${size}: $(head -1 log)"; done; done
+echo "PASS: --macs2 reports its genome size and refuses fragment files"

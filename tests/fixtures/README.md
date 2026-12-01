@@ -163,3 +163,11 @@ macs3 callpeak -f FRAG -t summit_plateau_boundary.fragments.tsv -g 1185001 \
 
 `tests/unit/test_summit_plateau_boundary.cc` compares the library's output
 under the 3.0.5+ summit rule with those files.
+
+## BEDPE and fragment files
+
+`pe_fragments_t.chr21_20m_24m.bedpe.gz` and `pe_fragments_c.chr21_20m_24m.bedpe.gz`
+are the fragments of the ChIP-seq fixture above that end by 24 Mb, as MACS3 3.1.0's
+BAMPE parser reads them, in three columns. Every 7th and 31st treatment fragment
+and every 9th control fragment is repeated so that the duplicate caps differ.
+`tests/run_text_fragments_parity.sh` makes the fragment files from them.

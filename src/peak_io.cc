@@ -421,22 +421,23 @@ void MergedDeltasForFragSpan(const std::vector<Fragment>& frags,
 // MACS3 PETrackII `pileup_a_chromosome_c` for a single d: end-centered windows
 // at left (l) and right (r) cut sites.
 void MergedDeltasForEndWindows(const std::vector<Fragment>& frags, int32_t d_bp,
-                             int32_t max_count, bool macs3_uint8,
+                             int32_t max_count, bool macs3_uint8, bool fragment_windows,
                              std::vector<std::pair<int32_t, double>>* events) {
   events->clear();
   if (d_bp < 1) {
     return;
   }
   const int32_t half = d_bp / 2;
+  const int32_t width = fragment_windows ? d_bp : 2 * half;
   for (const Fragment& f : frags) {
     const double w = EffectiveFragWeight(f.count, max_count, macs3_uint8);
     if (w == 0.0) {
       continue;
     }
     const int32_t ll = f.start - half;
-    const int32_t rl = ll + d_bp;
+    const int32_t rl = ll + width;
     const int32_t lr = f.end - half;
-    const int32_t rr = lr + d_bp;
+    const int32_t rr = lr + width;
     events->push_back(std::make_pair(ll, w));
     events->push_back(std::make_pair(rl, -w));
     events->push_back(std::make_pair(lr, w));
@@ -743,7 +744,7 @@ bool WriteFragSpanPileupBedGraph(const std::string& path,
 bool WriteFragMacs3NoControlLambdaBedGraph(
     const std::string& path, const std::vector<ChromFragments>& by_chrom,
     int32_t max_count, bool macs3_uint8_counts, int64_t effective_genome_size,
-    int32_t llocal_bp) {
+    int32_t llocal_bp, bool fragment_windows) {
   if (path.empty() || max_count < 0 || llocal_bp < 1 || effective_genome_size < 1) {
     return false;
   }
@@ -792,7 +793,8 @@ bool WriteFragMacs3NoControlLambdaBedGraph(
     if (!tevents.empty()) {
       PileupSegmentsFromEvents(tevents, &treat_segs);
     }
-    MergedDeltasForEndWindows(ch.frags, llocal_bp, max_count, macs3_uint8_counts, &cevents);
+    MergedDeltasForEndWindows(ch.frags, llocal_bp, max_count, macs3_uint8_counts,
+                              fragment_windows, &cevents);
     CoalesceEventPositions(&cevents);
     ctrl_segs.clear();
     if (!cevents.empty()) {
@@ -877,7 +879,7 @@ bool WriteFragMacs3BdgcmpScoreBedGraphs(
     const std::string& path_ppois, const std::string& path_fe,
     const std::vector<ChromFragments>& by_chrom, int32_t max_count,
     bool macs3_uint8_counts, int64_t effective_genome_size, int32_t llocal_bp,
-    double pseudocount) {
+    double pseudocount, bool fragment_windows) {
   if (path_ppois.empty() && path_fe.empty()) {
     return false;
   }
@@ -891,7 +893,8 @@ bool WriteFragMacs3BdgcmpScoreBedGraphs(
     return false;
   }
   if (!WriteFragMacs3NoControlLambdaBedGraph(scr_lam, by_chrom, max_count, macs3_uint8_counts,
-                                             effective_genome_size, llocal_bp)) {
+                                             effective_genome_size, llocal_bp,
+                                             fragment_windows)) {
     std::remove(scr_treat.c_str());
     return false;
   }

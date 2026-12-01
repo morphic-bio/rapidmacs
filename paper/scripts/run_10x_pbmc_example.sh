@@ -126,7 +126,7 @@ run_rapidmacs() {
   echo "[rapidmacs T=${threads} ${repeat}]"
   /usr/bin/time -f '%e\t%M' -o "${dir}/time.tsv" \
     "${RAPIDMACS}" --preset shiftTAG -f FRAG -t "${FRAGMENTS}" -g hs -n "${NAME}" \
-      --peak-caller-threads "${threads}" -p 1e-5 \
+      --macs3-frag-summit-parity --peak-caller-threads "${threads}" -p 1e-5 \
       --bdgpeakcall-min-len 200 --bdgpeakcall-max-gap 30 \
       --macs3-frag-narrowpeak "${dir}/atac.narrowPeak" \
       --macs3-frag-summits "${dir}/atac.summits.bed" \

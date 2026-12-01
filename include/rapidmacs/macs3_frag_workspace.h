@@ -22,6 +22,10 @@ struct Macs3FragWorkspaceParams {
   bool macs3_uint8_counts = true;
   int64_t effective_genome_size = 2913022398LL;
   int32_t llocal_bp = 10000;
+  // The treatment's own llocal window: exactly llocal_bp wide (fragment files)
+  // or twice half of it (BAMPE, BEDPE). They differ for an odd llocal_bp. Both
+  // are MACS3's (docs/methodology.md, section 5.3).
+  bool fragment_windows = true;
   double score_pseudocount = 0.0;
   // Treatment-derived llocal events are needed only when no matched control
   // is supplied. Controlled BAMPE/BEDPE calling builds lambda entirely from
@@ -32,18 +36,16 @@ struct Macs3FragWorkspaceParams {
   // reconstruction. Controlled calling reuses the already exact union of
   // finalized treatment/control breakpoints and can disable this capture.
   bool capture_raw_pos_array_endpoints = true;
-  // Default: build MACS3-byte-identical pos_array positions and feed them to
-  // the summit-finding tied-plateau split. The treatment-only path captures
+  // True: build the pos_array positions of MACS3 3.0.4 and earlier and feed them
+  // to the summit-finding tied-plateau split. The treatment-only path captures
   // count-duplicated fragment endpoints (treat_pv ∪ ctrl_pv); controlled
   // calling obtains the same exact union from finalized track breakpoints and
   // does not retain a second endpoint copy. Validated 0 / 50,274 summit
   // differences vs compiled MACS3 v3.0.3 on the full PBMC 3k benchmark; the
   // treatment-only capture costs ~1 GB RSS and ~6 s vs the collapsed shortcut.
-  // Set to false to take the simple/fast shortcut (median over
-  // collapsed treat-track pieces); summit positions then diverge from
-  // the MACS3 binary on ~2% of peaks at PBMC scale (max ~222 bp;
-  // BED3 / treat / lambda / ppois bedGraphs and pValue/qValue/signal
-  // columns within 1e-5 are unaffected by this flag).
+  // False is the rule of MACS3 3.0.5 and later, the command line's default:
+  // a piece ends where the scaled treatment or background value changes.
+  // Intervals and bedGraphs do not depend on it.
   bool byte_parity_summits = true;
 };
 
@@ -60,6 +62,13 @@ struct Macs3FragControlParams {
   // Use only genome-wide lambda after applying the normal treatment/control
   // depth-scaling decision; do not construct d/slocal/llocal windows.
   bool no_lambda = false;
+  // Control windows exactly as wide as asked: MACS3 3.1.0
+  // pileup_from_LRC_centers_as_list (FRAG). Otherwise twice half the width,
+  // as PETrackI.pileup_a_chromosome_c does (BAMPE, BEDPE). Also: runs of one
+  // window whose scaled value, held at the genome background or above, is
+  // equal are joined before the windows meet, which decides where a peak is
+  // divided (_pileup_sorted_weighted_as_list).
+  bool exact_windows = false;
 };
 
 struct Macs3FragEvent {

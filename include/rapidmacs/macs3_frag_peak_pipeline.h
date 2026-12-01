@@ -49,9 +49,14 @@ struct Macs3FragPeakPipelineParams {
   // Skip treatment/control local-window construction and use only MACS3's
   // genome-wide background lambda.
   bool no_lambda = false;
-  // Resolve multiple summits within a peak using MACS3's smoothed-signal
-  // subpeak algorithm. False preserves the established single-summit output.
+  // Resolve multiple summits within a peak using the smoothed-signal subpeak
+  // algorithm of MACS3 3.1.0, with its handling of a slope of 0 corrected (see
+  // SubpeakRule). False preserves the established single-summit output.
   bool call_summits = false;
+  // With call_summits: the subpeaks of MACS2 2.2.9.1 (and MACS3 through 3.0.4).
+  bool macs2_subpeaks = false;
+  // With call_summits: as MACS3 3.0.5 to 3.1.0, without that correction.
+  bool macs310_subpeaks = false;
   double score_pseudocount = 0.0;
   // MACS3 callpeak applies PeakIO.filter_fc after region/summit calling.
   // Its default is 1.0, which removes statistically significant depletion
@@ -61,14 +66,27 @@ struct Macs3FragPeakPipelineParams {
   // If non-empty, peaks are named "<name_prefix>_peak_<N>" (matches MACS3
   // callpeak's `-n NAME` convention). Otherwise "peak_<N>".
   std::string name_prefix;
-  // Default: produce summit positions byte-identical to the compiled
-  // MACS3 binary by capturing per-chrom count-duplicated fragment
-  // endpoints and computing pos_array positions (treat_pv ∪ ctrl_pv)
-  // at finalize. Set to false for a smaller-memory shortcut that
-  // diverges on ~2% of summits at PBMC scale.
+  // Where a peak is divided before the summit is taken from the middle one of
+  // the pieces that tie for the highest pileup. True: wherever the depth of
+  // the treatment or of any one window changes (MACS3 3.0.3, and 3.1.0 for
+  // BAMPE and BEDPE). False: the rule of MACS3 3.0.5+ for fragment files
+  // without a control, where the scaled value of the treatment or of the
+  // window changes. Ignored with a control: see fragment_windows. Set it to
+  // false together with call_summits for a fragment file without a control:
+  // the subpeaks follow MACS3 3.1.0.
   bool byte_parity_summits = true;
   // Automatic selection uses exact distinct float pairs from compaction.
   StreamPeakScoreMode stream_score_mode = StreamPeakScoreMode::automatic;
+  // The fragments come from a fragment file (FRAG), not BAMPE or BEDPE: a
+  // background window is exactly as wide as asked instead of twice half the
+  // width, and with a control a peak is divided as MACS3 3.1.0 does (see
+  // Macs3FragControlParams::exact_windows). The iterator entry points read
+  // fragment files and always use these windows.
+  bool fragment_windows = false;
+  // Single-end tags: MACS3's d (--extsize). Zero for paired-end input. When
+  // set, the stream caller scales windows and the background as MACS3's
+  // single-end PeakDetect does, from tag totals rather than fragment bases.
+  int32_t single_end_extsize = 0;
 };
 
 // Optional explicit intermediate bedGraph paths (empty = files under work_dir).

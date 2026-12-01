@@ -1,4 +1,5 @@
 // RapidMACS: standalone MACS3-compatible paired-fragment narrow peak caller.
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -42,8 +43,9 @@ void Usage() {
          "  --control|-c PATH            Optional matched input/IgG control\n"
          "    For BAMPE peak calls, -t and -c each accept multiple coordinate-sorted files.\n"
          "  --bam-treatment-mean {pooled,macs3-last}  Pre-cap fragment mean (default: pooled)\n"
-         "  --format|-f {FRAG,BAMPE,BEDPE}  Paired-end input format (default: FRAG;\n"
-         "                accepts 5-col barcoded or 7-col Chromap bulk fragments)\n"
+         "  --format|-f {FRAG,BAMPE,BEDPE,BED,BAM}  Input format (default: FRAG;\n"
+         "                accepts 5-col barcoded or 7-col Chromap bulk fragments).\n"
+         "                BED and BAM are single-end reads (requires --nomodel).\n"
          "  --out-prefix   Writes <prefix>.narrowPeak and companion outputs\n"
          "  --name|-n NAME Peaks are named \"<NAME>_peak_<i>\". "
          "Callpeak output defaults to \"NA\", matching MACS3.\n"
@@ -54,16 +56,22 @@ void Usage() {
          "  --macs-profile signac-atac  Resolve BED callpeak defaults: BED, --nomodel,\n"
          "                --extsize 200 --shift -100 -g 2700000000 -q 0.05 --llocal 10000\n"
          "  --macs-bed-input PATH  Existing BED/tag input for BED callpeak compatibility\n"
-         "  --macs-input-format BED  Required format for the BED compatibility path\n"
+         "  --macs-input-format {BED,BAM}  Single-end format for --macs-bed-input\n"
          "  --macs-bed-out PATH  Projected BED output for single-sample projection\n"
          "  --macs-bed-out-dir DIR  Projected per-group BED output directory\n"
          "  --macs-bed-peaks-out PATH  BED callpeak narrowPeak output\n"
          "  --macs-bed-summits-out PATH  BED callpeak summits BED output\n"
          "  --effective-genome-size N  BED callpeak -g effective genome size\n"
          "  --qvalue Q / --pvalue P  BED callpeak q/p threshold (mutually exclusive)\n"
-         "  --nomodel --extsize N --shift N --llocal N  BED callpeak options\n"
+         "  --nomodel --extsize N --shift N --llocal N  Single-end callpeak options\n"
+         "  --slocal N  Small control window for a single-end control (default: 1000)\n"
+         "  --macs-bed-load-sort  Use the older single-end path that collects and sorts tags\n"
          "  --nolambda  Use genome-wide background only; skip local-window work\n"
-         "  --call-summits  Call multiple subpeak summits (paired-end and BED)\n"
+         "  --call-summits  Call multiple subpeak summits by the rules of MACS3 3.1.0, with one error\n"
+         "                  corrected (or as MACS2 with --macs2)\n"
+         "  --macs3-legacy-summits  --call-summits without that correction, as MACS3 3.0.5 to 3.1.0\n"
+         "  --macs2         Subpeaks and -g names (hs, mm, ce, dm) of MACS2 2.2.9.1; not for FRAG\n"
+         "  --min-length N / --max-gap N  Minimum peak length and largest gap to join (0 = default)\n"
          "  --treatment-reader CMD / --control-reader CMD  Run CMD with the input path as its "
          "final argument; read BAM from stdout. Use -t - or -c - for stdin.\n"
          "  --keep-dup {all,N}  Keep all or at most positive N duplicate coordinates\n"
@@ -77,10 +85,8 @@ void Usage() {
          "to FRAG pileups, background totals, and summit endpoints)\n"
          "  --frag-pileup-macs3-uint8-counts  Coerce fragment weights through uint8 (MACS3 "
          "PETrackII); recommended for byte-for-byte parity vs macs3 pileup\n"
-         "  --no-macs3-frag-summit-parity  Disable byte-identical-summit mode (default ON);\n"
-         "                takes a smaller-memory shortcut that diverges from the MACS3 binary on\n"
-         "                ~2% of summit positions at PBMC scale (max ~222 bp; BED3/bdg "
-         "unaffected)\n"
+         "  --macs3-frag-summit-parity  FRAG without a control: summits as MACS3 3.0.4 and earlier\n"
+         "                place them (default: 3.0.5 and later)\n"
          "  --frag-lambda-bdg  MACS3 `control_lambda` diagnostic (matched control, or "
          "treatment-derived llocal when no control is supplied)\n"
          "  --frag-lambda-effective-genome N  -g size (default 2913022398 = hs GRCh38)\n"
@@ -124,7 +130,7 @@ void Usage() {
          "  --min-summit-cuts  Drop peaks whose summit bin count is below this (0 = off)\n"
          "  --profile-stages PATH  Optional stage timing TSV (wall/user/sys/RSS/rows/bytes)\n"
          "  --peak-score-mode MODE  Streaming peak scorer: auto (default), pairs, or capped-memo\n"
-         "  --peak-caller-threads N  Threads for per-chromosome MACS3 FRAG stages (default: 1)\n"
+         "  --peak-caller-threads N  Threads for peak calling and for single-end readers (default: 1)\n"
          "  -q|--qvalue Q  MACS3 q-value cutoff (default in chip/cutrun: 0.05)\n"
          "  -p|--pvalue P  MACS3 p-value cutoff\n"
          "  --scale-to {small,large}  Treatment/control depth target (default: small)\n"
@@ -169,6 +175,8 @@ bool LoadInput(const std::string& format, const std::string& path,
       for (const chromap::peaks::ChromFragments& ch : *out) {
         for (const chromap::peaks::Fragment& f : ch.frags) {
           stats->records_read += 1;
+          stats->rows_parsed += 1;
+          stats->row_bp_parsed += int64_t(f.end) - f.start;
           stats->fragments_parsed += f.count;
           stats->fragments_retained += f.count;
           stats->fragment_bp_parsed +=
@@ -296,6 +304,14 @@ std::string SanitizeForPath(const std::string& s) {
   return out.empty() ? "group" : out;
 }
 
+// The fragment length MACS3 takes from a fragment file (FragParser.build_petrack,
+// 3.0.3 and 3.1.0): the mean over its rows, whatever their counts, as the
+// float32 total divided by the number of rows.
+double FragmentFileMeanLength(const chromap::peaks::FragmentInputStats& stats) {
+  return static_cast<float>(static_cast<float>(stats.row_bp_parsed) /
+                            static_cast<float>(stats.rows_parsed));
+}
+
 // A window width in base pairs. atoi read 1e4 as 1 and 10000x as 10000.
 bool ParseWindowWidth(const std::string& option, const std::string& s, long least, int32_t* width) {
   char* end = nullptr;
@@ -312,11 +328,13 @@ bool ParseWindowWidth(const std::string& option, const std::string& s, long leas
 
 // Effective genome size: a MACS3 shortcut or a positive number, also in the
 // 2.7e9 form MACS3 takes. Anything else is refused: atoll read 2.7e9 as 2.
-bool ParseGenomeSize(const std::string& option, const std::string& s, int64_t* size) {
-  if (s == "hs") *size = 2913022398LL;
-  else if (s == "mm") *size = 2652783500LL;
-  else if (s == "ce") *size = 100286401LL;
-  else if (s == "dm") *size = 142573017LL;
+// The names stand for MACS3's sizes, or for MACS2's (OptValidator.efgsize) with
+// --macs2.
+bool ParseGenomeSize(const std::string& option, const std::string& s, bool macs2, int64_t* size) {
+  if (s == "hs") *size = macs2 ? 2700000000LL : 2913022398LL;
+  else if (s == "mm") *size = macs2 ? 1870000000LL : 2652783500LL;
+  else if (s == "ce") *size = macs2 ? 90000000LL : 100286401LL;
+  else if (s == "dm") *size = macs2 ? 120000000LL : 142573017LL;
   else {
     char* end = nullptr;
     const double v = std::strtod(s.c_str(), &end);
@@ -431,10 +449,16 @@ int main(int argc, char** argv) {
   double macs_bed_pvalue = 0.0;
   std::string macs_bed_keep_dup = "1";
   int32_t macs_bed_llocal = 10000;
+  int32_t macs_bed_slocal = 1000;
+  bool macs_bed_slocal_explicit = false;
+  bool macs_bed_load_sort = false;
+  bool gsize_explicit = false;
   bool macs_bed_broad = false;
   double macs_bed_broad_cutoff = 0.1;
   bool macs_no_lambda = false;
   bool macs_bed_call_summits = false;
+  bool macs2 = false;
+  bool macs310_subpeaks = false;
   std::string macs_bed_treat_bdg;
   std::string macs_bed_lambda_bdg;
   std::string macs_bed_ppois_bdg;
@@ -447,12 +471,11 @@ int main(int argc, char** argv) {
   std::string frag_score_fe_bdg;
   int32_t frag_pileup_max_count = 0;
   bool frag_pileup_macs3_uint8 = false;
-  bool macs3_frag_summit_parity = true;  // default-on as of 2026-04-27
+  bool macs3_frag_summit_parity = false;  // the summit rule of MACS3 3.0.4 and earlier
+  const char* summit_option = nullptr;
   int64_t frag_lambda_effective_genome = 2913022398LL;  // MACS3 Constants.EFFECTIVEGS["hs"]
   int32_t frag_lambda_slocal = 1000;
   int32_t frag_lambda_llocal = 10000;
-  int32_t macs_slocal = 1000;
-  bool macs_slocal_explicit = false;
   bool frag_lambda_slocal_explicit = false;
   bool frag_lambda_llocal_explicit = false;
   bool scale_to_large = false;
@@ -488,6 +511,11 @@ int main(int argc, char** argv) {
   using chromap::peaks::StreamPeakScoreMode;
   auto stream_score_mode = StreamPeakScoreMode::automatic;
   int peak_caller_threads = 1;
+  // --macs2 changes what -g hs means, wherever it stands.
+  for (int i = 1; i < argc; ++i) macs2 = macs2 || std::strcmp(argv[i], "--macs2") == 0;
+  if (macs2) ParseGenomeSize("-g", "hs", true, &frag_lambda_effective_genome);
+  if (macs2) ParseGenomeSize("-g", "hs", true, &macs_bed_effective_genome_size);
+
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "-h" || a == "--help") {
@@ -518,9 +546,9 @@ int main(int argc, char** argv) {
       }
       input_format = UpperAscii(argv[++i]);
       if (input_format != "FRAG" && input_format != "BAMPE" &&
-          input_format != "BEDPE") {
+          input_format != "BEDPE" && input_format != "BED" && input_format != "BAM") {
         std::cerr << "Unsupported format: " << input_format
-                  << " (expected FRAG, BAMPE, or BEDPE)\n";
+                  << " (expected FRAG, BAMPE, BEDPE, BED, or BAM)\n";
         return 2;
       }
     } else if (a == "--input-fragments") {
@@ -608,7 +636,7 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      if (!ParseGenomeSize(a, argv[++i], &macs_bed_effective_genome_size)) return 2;
+      if (!ParseGenomeSize(a, argv[++i], macs2, &macs_bed_effective_genome_size)) return 2;
       macs_bed_egs_explicit = true;
     } else if (a == "--qvalue") {
       if (i + 1 >= argc) {
@@ -685,8 +713,10 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      if (!ParseWindowWidth(a, argv[++i], 0, &macs_slocal)) return 2;
-      macs_slocal_explicit = true;
+      if (!ParseWindowWidth(a, argv[++i], 0, &macs_bed_slocal)) return 2;
+      macs_bed_slocal_explicit = true;
+    } else if (a == "--macs-bed-load-sort") {
+      macs_bed_load_sort = true;
     } else if (a == "--broad") {
       macs_bed_broad = true;
     } else if (a == "--broad-cutoff") {
@@ -698,6 +728,10 @@ int main(int argc, char** argv) {
       macs_bed_broad_cutoff_explicit = true;
     } else if (a == "--nolambda") {
       macs_no_lambda = true;
+    } else if (a == "--macs2") {
+      // read before this loop
+    } else if (a == "--macs3-legacy-summits") {
+      macs310_subpeaks = true;
     } else if (a == "--call-summits") {
       macs_bed_call_summits = true;
     } else if (a == "--macs-bed-treat-bdg") {
@@ -751,9 +785,11 @@ int main(int argc, char** argv) {
     } else if (a == "--frag-pileup-macs3-uint8-counts") {
       frag_pileup_macs3_uint8 = true;
     } else if (a == "--macs3-frag-summit-parity") {
-      macs3_frag_summit_parity = true;  // accepted for back-compat; default-on
+      macs3_frag_summit_parity = true;
+      summit_option = "--macs3-frag-summit-parity";
     } else if (a == "--no-macs3-frag-summit-parity") {
       macs3_frag_summit_parity = false;
+      summit_option = "--no-macs3-frag-summit-parity";
     } else if (a == "--frag-lambda-bdg") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -765,13 +801,14 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      if (!ParseGenomeSize(a, argv[++i], &frag_lambda_effective_genome)) return 2;
+      if (!ParseGenomeSize(a, argv[++i], macs2, &frag_lambda_effective_genome)) return 2;
     } else if (a == "--gsize" || a == "-g") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      if (!ParseGenomeSize(a, argv[++i], &frag_lambda_effective_genome)) return 2;
+      gsize_explicit = true;
+      if (!ParseGenomeSize(a, argv[++i], macs2, &frag_lambda_effective_genome)) return 2;
     } else if (a == "--frag-lambda-llocal") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -934,15 +971,29 @@ int main(int argc, char** argv) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      bdgpeakcall_min_len = std::atoi(argv[++i]);
+      if (!ParseWindowWidth(a, argv[++i], 1, &bdgpeakcall_min_len)) return 2;
       min_length_explicit = true;
       auto_min_length = false;
+    } else if (a == "--min-length" || a == "--max-gap") {
+      // MACS's names. 0 leaves the default, as there.
+      if (i + 1 >= argc) {
+        std::cerr << "Missing value for " << a << "\n";
+        return 2;
+      }
+      int32_t value;
+      if (!ParseWindowWidth(a, argv[++i], 0, &value)) return 2;
+      const bool length = a == "--min-length";
+      if (value > 0) {
+        (length ? bdgpeakcall_min_len : bdgpeakcall_max_gap) = value;
+        (length ? min_length_explicit : max_gap_explicit) = true;
+        (length ? auto_min_length : auto_max_gap) = false;
+      }
     } else if (a == "--bdgpeakcall-max-gap") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
         return 2;
       }
-      bdgpeakcall_max_gap = std::atoi(argv[++i]);
+      if (!ParseWindowWidth(a, argv[++i], 0, &bdgpeakcall_max_gap)) return 2;
       max_gap_explicit = true;
       auto_max_gap = false;
     } else if (a == "--macs3-frag-narrowpeak") {
@@ -1057,7 +1108,34 @@ int main(int argc, char** argv) {
     std::cerr << "--preset chip requires -c/--control\n";
     return 2;
   }
-  if (!control.empty() && input.empty()) {
+  // -f BED and -f BAM: single-end tags, called through the BED callpeak surface.
+  if (input_format == "BED" || input_format == "BAM") {
+    if (treatment_files.size() > 1 || control_files.size() > 1) {
+      std::cerr << "Several single-end files per role are not supported yet; give one -t "
+                   "and at most one -c file\n";
+      return 2;
+    }
+    if (input.empty()) {
+      std::cerr << "-f " << input_format << " requires a treatment file (-t FILE)\n";
+      return 2;
+    }
+    if (!macs_bed_input.empty() && macs_bed_input != input) {
+      std::cerr << "Give the single-end treatment once, with -t or with --macs-bed-input\n";
+      return 2;
+    }
+    macs_bed_input = input;
+    if (!macs_input_format.empty() && macs_input_format != input_format) {
+      std::cerr << "-f " << input_format << " conflicts with --macs-input-format "
+                << macs_input_format << "\n";
+      return 2;
+    }
+    macs_input_format = input_format;
+    if (!out_prefix.empty()) {
+      if (macs_bed_peaks_out.empty()) macs_bed_peaks_out = out_prefix + ".narrowPeak";
+      if (macs_bed_summits_out.empty()) macs_bed_summits_out = out_prefix + ".summits.bed";
+    }
+  }
+  if (!control.empty() && input.empty() && macs_bed_input.empty()) {
     std::cerr << "A treatment input is required with -c/--control\n";
     return 2;
   }
@@ -1130,19 +1208,44 @@ int main(int argc, char** argv) {
       !macs_bed_treat_bdg.empty() || !macs_bed_lambda_bdg.empty() ||
       !macs_bed_ppois_bdg.empty();
 
+  if (macs2 && macs310_subpeaks) {
+    std::cerr << "--macs2 and --macs3-legacy-summits ask for the subpeaks of different programs; "
+                 "give one of them\n";
+    return 2;
+  }
+  if (macs310_subpeaks && !macs_bed_call_summits) {
+    std::cerr << "[RapidMACS] --macs3-legacy-summits has no effect without --call-summits\n";
+  }
+  if (macs2 && !macs_bed_surface && input_format == "FRAG") {
+    std::cerr << "--macs2: MACS2 has no fragment-file input; give the fragments as -f BEDPE "
+                 "--keep-dup all, or leave --macs2 out\n";
+    return 2;
+  }
+  if (macs2) {
+    std::cerr << "[RapidMACS] --macs2: subpeaks and genome-size names of MACS2 2.2.9.1; effective "
+                 "genome size "
+              << (macs_bed_surface && (macs_bed_egs_explicit || !gsize_explicit)
+                      ? macs_bed_effective_genome_size
+                      : frag_lambda_effective_genome)
+              << "\n";
+  }
+  if (macs_bed_surface && max_gap_explicit && bdgpeakcall_max_gap == 0) {
+    std::cerr << "--bdgpeakcall-max-gap 0 is not available for single-end input\n";
+    return 2;
+  }
   // MACS3's --llocal and --slocal are the same settings as --frag-lambda-llocal
-  // and --frag-lambda-slocal for paired-end input. Single-end input reads
-  // --llocal itself and has no small window, because it takes no control.
+  // and --frag-lambda-slocal for paired-end input. Single-end input reads both
+  // itself.
   if (!macs_bed_surface) {
     if ((macs_bed_llocal_explicit && frag_lambda_llocal_explicit &&
          macs_bed_llocal != frag_lambda_llocal) ||
-        (macs_slocal_explicit && frag_lambda_slocal_explicit && macs_slocal != frag_lambda_slocal)) {
+        (macs_bed_slocal_explicit && frag_lambda_slocal_explicit && macs_bed_slocal != frag_lambda_slocal)) {
       std::cerr << "--llocal and --frag-lambda-llocal, and --slocal and --frag-lambda-slocal, are "
                    "the same settings; they were given different values\n";
       return 2;
     }
     if (macs_bed_llocal_explicit) frag_lambda_llocal = macs_bed_llocal;
-    if (macs_slocal_explicit) frag_lambda_slocal = macs_slocal;
+    if (macs_bed_slocal_explicit) frag_lambda_slocal = macs_bed_slocal;
     if (frag_lambda_llocal == 0) {
       if (control.empty() || frag_lambda_slocal == 0) {
         std::cerr << "--llocal 0 needs a control and a small window; use --nolambda for the "
@@ -1154,33 +1257,61 @@ int main(int argc, char** argv) {
     }
     // Without a control the small window is not used, so it cannot conflict.
     if (control.empty()) frag_lambda_slocal = std::min(frag_lambda_slocal, frag_lambda_llocal);
-    if (control.empty() && !macs_no_lambda && frag_lambda_llocal % 2)
-      std::cerr << "[RapidMACS] an odd --llocal without a control gives peaks that differ from "
-                   "MACS3's in this version; use an even width\n";
-    if (macs_no_lambda && (macs_bed_llocal_explicit || macs_slocal_explicit)) {
+    if (macs_no_lambda && (macs_bed_llocal_explicit || macs_bed_slocal_explicit)) {
       std::cerr << "[RapidMACS] --llocal and --slocal have no effect with --nolambda\n";
-    } else if (macs_slocal_explicit && control.empty()) {
+    } else if (macs_bed_slocal_explicit && control.empty()) {
       std::cerr << "[RapidMACS] --slocal has no effect without a control\n";
     }
-  } else if (macs_slocal_explicit) {
-    std::cerr << "--slocal applies to a control; single-end input does not take one\n";
-    return 2;
+  } else if (macs_bed_slocal_explicit && control.empty()) {
+    std::cerr << "[RapidMACS] --slocal has no effect without a control\n";
   }
 
   const bool need_macs3_frag_np =
       !macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty();
+  // Only fragment files without a control have two summit rules: that of MACS3
+  // 3.0.5 and later, the default, and that of 3.0.4 and earlier. MACS3 3.0.3
+  // and 3.1.0 place the same BAMPE and BEDPE summits, fragment files with a
+  // control follow 3.1.0 (3.0.3 reads those windows through a strided array),
+  // and --call-summits decides the rule alone.
+  if (!macs_bed_surface) {
+    const bool two_rules = input_format == "FRAG" && control.empty();
+    if (summit_option != nullptr && (!two_rules || macs_bed_call_summits)) {
+      std::cerr << "[RapidMACS] " << summit_option << " has no effect on " << input_format
+                << (!two_rules && input_format != "FRAG"
+                        ? " input: MACS3 3.0.3 and 3.1.0 place the same summits"
+                    : two_rules ? " input with --call-summits: the subpeaks follow MACS3 3.1.0"
+                                : " input with a control: its summits follow MACS3 3.1.0")
+                << "\n";
+    }
+    macs3_frag_summit_parity = !two_rules || (macs3_frag_summit_parity && !macs_bed_call_summits);
+  }
+  // Text fragments (BEDPE, and FRAG with a control) stream when only the
+  // peak files are wanted: the bedGraph and legacy outputs need fragments.
+  bool text_streamed = !macs_bed_surface && need_macs3_frag_np &&
+                       (input_format == "BEDPE" || (input_format == "FRAG" && !control.empty())) &&
+                       pileup_bdg.empty() && frag_score_fe_bdg.empty() &&
+                       frag_span_pileup_bdg.empty() && frag_lambda_bdg.empty() &&
+                       frag_score_ppois_bdg.empty() && macs3_frag_ppois_override.empty();
   const bool streamed = !macs_bed_surface && input_format == "BAMPE" && need_macs3_frag_np;
   if ((!treatment_reader.empty() || !control_reader.empty()) &&
       (!streamed || (!control_reader.empty() && control.empty()))) {
     std::cerr << "A reader command requires the corresponding BAMPE peak-call input\n";
     return 2;
   }
-  if (!streamed && (treatment_files.size() > 1 || control_files.size() > 1 || !bam_mean_mode.empty())) {
-    std::cerr << "Multiple inputs per role and --bam-treatment-mean require a BAMPE peak call\n";
+  if (text_streamed && input_format == "FRAG" &&
+      (treatment_files.size() > 1 || control_files.size() > 1)) {
+    std::cerr << "Several FRAG files per role are not supported; give one -t and one -c file\n";
     return 2;
   }
-  if (streamed && std::count(treatment_files.begin(), treatment_files.end(), "-") +
-                  std::count(control_files.begin(), control_files.end(), "-") > 1) {
+  if (!streamed && !text_streamed &&
+      (treatment_files.size() > 1 || control_files.size() > 1 || !bam_mean_mode.empty())) {
+    std::cerr << "Multiple inputs per role and --bam-treatment-mean require a BAMPE or "
+                 "BEDPE peak call without bedGraph outputs\n";
+    return 2;
+  }
+  if ((streamed || text_streamed) &&
+      std::count(treatment_files.begin(), treatment_files.end(), "-") +
+              std::count(control_files.begin(), control_files.end(), "-") > 1) {
     std::cerr << "Only one BAM input can use stdin\n";
     return 2;
   }
@@ -1200,9 +1331,8 @@ int main(int argc, char** argv) {
   }
 
   if (macs_bed_surface) {
-    if (!macs_input_format.empty() && macs_input_format != "BED") {
-      std::cerr << "--macs-input-format currently supports only BED for this "
-                   "compatibility path\n";
+    if (!macs_input_format.empty() && macs_input_format != "BED" && macs_input_format != "BAM") {
+      std::cerr << "--macs-input-format supports BED and BAM (single-end)\n";
       return 2;
     }
     if (macs_bed_qvalue_explicit && macs_bed_pvalue_explicit) {
@@ -1274,6 +1404,19 @@ int main(int argc, char** argv) {
                      "paths; omit them for grouped calls\n";
         return 2;
       }
+      // Grouped projections use the load-and-sort path: one thread, no control.
+      if (!control.empty()) {
+        std::cerr << "A single-end control (-c) is read only by the streaming path; it cannot be "
+                     "combined with --barcode-group-tsv\n";
+        return 2;
+      }
+      if (gsize_explicit && !macs_bed_egs_explicit)
+        std::cerr << "[RapidMACS] -g/--gsize has no effect on the single-end load-and-sort path "
+                     "(--barcode-group-tsv); use --effective-genome-size\n";
+      if (peak_caller_threads > 1)
+        std::cerr << "[RapidMACS] --peak-caller-threads " << peak_caller_threads
+                  << " has no effect: the single-end load-and-sort path (--barcode-group-tsv) "
+                     "runs one thread\n";
       for (const auto& kv : projection.group_bed_paths) {
         const std::string group = kv.first;
         const std::string group_base = SanitizeForPath(group);
@@ -1291,6 +1434,10 @@ int main(int argc, char** argv) {
         bp.broad_cutoff = macs_bed_broad_cutoff;
         bp.no_lambda = macs_no_lambda;
         bp.call_summits = macs_bed_call_summits;
+        bp.macs2_subpeaks = macs2;
+        bp.macs310_subpeaks = macs310_subpeaks;
+        if (min_length_explicit) bp.min_length = bdgpeakcall_min_len;
+        if (max_gap_explicit) bp.max_gap = bdgpeakcall_max_gap;
         bp.name_prefix = group;
         const std::string np = PathJoin(outdir, group_base + "_peaks.narrowPeak");
         const std::string sm = PathJoin(outdir, group_base + "_summits.bed");
@@ -1331,6 +1478,10 @@ int main(int argc, char** argv) {
     bp.broad_cutoff = macs_bed_broad_cutoff;
     bp.no_lambda = macs_no_lambda;
     bp.call_summits = macs_bed_call_summits;
+    bp.macs2_subpeaks = macs2;
+    bp.macs310_subpeaks = macs310_subpeaks;
+    if (min_length_explicit) bp.min_length = bdgpeakcall_min_len;
+    if (max_gap_explicit) bp.max_gap = bdgpeakcall_max_gap;
     bp.name_prefix = name_prefix;
     bp.treat_bdg = macs_bed_treat_bdg;
     bp.lambda_bdg = macs_bed_lambda_bdg;
@@ -1348,12 +1499,95 @@ int main(int argc, char** argv) {
             ? PathJoin(outdir, SanitizeForPath(default_name) +
                                   "_chromap_macs_bed_summary.tsv")
             : macs_bed_summary;
+    bp.slocal_bp = macs_bed_slocal;
+    bp.input_format = macs_input_format.empty() ? "BED" : macs_input_format;
+    bp.scale_to_large = scale_to_large;
+    if (summit_option != nullptr)
+      std::cerr << "[RapidMACS] " << summit_option << " has no effect on single-end input: "
+                   "MACS3 3.0.3 and 3.1.0 place the same summits\n";
+    // The load-and-sort path serves the Signac profile, fragment projection,
+    // the bedGraph diagnostics and an explicit request. Everything else
+    // streams.
+    std::vector<std::string> load_sort_reasons;
+    if (macs_bed_load_sort) load_sort_reasons.push_back("--macs-bed-load-sort");
+    if (!macs_profile.empty()) load_sort_reasons.push_back("--macs-profile");
+    if (have_projection) load_sort_reasons.push_back("--input-fragments");
+    if (!macs_bed_treat_bdg.empty()) load_sort_reasons.push_back("--macs-bed-treat-bdg");
+    if (!macs_bed_lambda_bdg.empty()) load_sort_reasons.push_back("--macs-bed-lambda-bdg");
+    if (!macs_bed_ppois_bdg.empty()) load_sort_reasons.push_back("--macs-bed-ppois-bdg");
+    std::string load_sort_why;
+    for (const auto& r : load_sort_reasons)
+      load_sort_why += (load_sort_why.empty() ? "" : ", ") + r;
+    bool load_sort = !load_sort_reasons.empty();
+    if (load_sort && bp.input_format == "BAM") {
+      std::cerr << "Single-end BAM is read only by the streaming path; it cannot be combined with "
+                << load_sort_why << "\n";
+      return 2;
+    }
+    if (load_sort && !control.empty()) {
+      std::cerr << "A single-end control (-c) is read only by the streaming path; it cannot be "
+                   "combined with " << load_sort_why << "\n";
+      return 2;
+    }
+    if (gsize_explicit && !macs_bed_egs_explicit) {
+      // Reported, not refused: an existing Signac-profile command keeps running.
+      if (load_sort)
+        std::cerr << "[RapidMACS] -g/--gsize has no effect on the single-end load-and-sort path ("
+                  << load_sort_why << "); use --effective-genome-size\n";
+      else
+        bp.effective_genome_size = frag_lambda_effective_genome;
+    }
     chromap::peaks::Macs3BedCallPeakStats st;
     std::string err;
-    if (!chromap::peaks::RunMacs3BedCallPeak(bed_input, bp, np, sm, &st, &err)) {
-      std::cerr << err << "\n";
-      return 1;
+    std::unique_ptr<chromap::peaks::StageProfileCollector> bed_profile;
+    std::unique_ptr<chromap::peaks::StageProfileTotalGuard> bed_profile_total;
+    int64_t bed_profile_tags = 0;
+    int64_t bed_profile_peaks = 0;
+    if (!profile_stages_path.empty()) {
+      bed_profile.reset(new chromap::peaks::StageProfileCollector(profile_stages_path));
+      if (!bed_profile->IsOpen()) {
+        std::cerr << "Failed to open --profile-stages output: " << profile_stages_path << "\n";
+        return 1;
+      }
+      bed_profile_total.reset(new chromap::peaks::StageProfileTotalGuard(
+          bed_profile.get(), chromap::peaks::StageProfileCollector::Now(), &bed_profile_tags,
+          &bed_profile_peaks));
     }
+    if (!load_sort) {
+      using chromap::peaks::Macs3BedStreamStatus;
+      const auto status = chromap::peaks::RunMacs3BedStreamCallPeak(
+          bed_input, control, bp, peak_caller_threads, np, sm, &st, &err, bed_profile.get());
+      if (status == Macs3BedStreamStatus::error) {
+        std::cerr << err << "\n";
+        return 1;
+      }
+      if (status == Macs3BedStreamStatus::unsorted) {
+        if (!control.empty() || bed_input == "-" || bp.input_format == "BAM") {
+          std::cerr << "Single-end input is not coordinate-sorted ("
+                    << (bed_input == "-" ? "stdin" : bed_input + (control.empty() ? "" : " or " + control))
+                    << "); sort it ("
+                    << (bp.input_format == "BAM" ? "samtools sort" : "sort -k1,1 -k2,2n") << ")\n";
+          return 1;
+        }
+        std::cerr << "[RapidMACS] single-end BED records out of coordinate order in " << bed_input
+                  << "; falling back to collect and sort\n";
+        load_sort = true;
+        load_sort_why = "unsorted input";
+      }
+    }
+    if (load_sort) {
+      if (peak_caller_threads > 1)
+        std::cerr << "[RapidMACS] --peak-caller-threads " << peak_caller_threads
+                  << " has no effect: the single-end load-and-sort path (" << load_sort_why
+                  << ") runs one thread\n";
+      if (!chromap::peaks::RunMacs3BedCallPeak(bed_input, bp, np, sm, &st, &err,
+                                               bed_profile.get())) {
+        std::cerr << err << "\n";
+        return 1;
+      }
+    }
+    bed_profile_tags = st.total_tags;
+    bed_profile_peaks = st.peak_count;
     if (!WriteMacsBedSummary(summary, JoinArgv(argc, argv), macs_profile,
                              bed_input, np, sm, bp, st,
                              have_projection ? &projection : nullptr)) {
@@ -1566,6 +1800,8 @@ int main(int argc, char** argv) {
     pr.scale_to_large = scale_to_large;
     pr.no_lambda = macs_no_lambda;
     pr.call_summits = macs_bed_call_summits;
+    pr.macs2_subpeaks = macs2;
+    pr.macs310_subpeaks = macs310_subpeaks;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.peak_caller_threads = peak_caller_threads;
     pr.stream_score_mode = stream_score_mode;
@@ -1657,7 +1893,6 @@ int main(int argc, char** argv) {
       windows.treatment_local = control.empty() && (!macs_no_lambda || !frag_score_fe_bdg.empty());
       windows.bin_width = !is_control && !pileup_bdg.empty() ? bin_width : 0;
       windows.extension = ext_size;
-      windows.summit_parity = macs3_frag_summit_parity;
       windows.slocal = frag_lambda_slocal;
       windows.llocal = frag_lambda_llocal;
       if (is_control && !macs_no_lambda)
@@ -1711,7 +1946,123 @@ int main(int argc, char** argv) {
       profile_coll->Record("stream_bam_runs", start, chromap::peaks::StageProfileCollector::Now(),
                            profile_frags, treatment_counts.chroms.size(), 0, "live_integer_runs");
   }
-  if (!streamed) {
+  bool use_stream = streamed;
+  if (text_streamed) {
+    const auto start = chromap::peaks::StageProfileCollector::Now();
+    const bool frag = input_format == "FRAG";
+    chromap::peaks::TextFragmentOptions options;
+    options.frag = frag;
+    options.frag_max_count = frag_pileup_max_count;
+    options.macs3_uint8_counts = frag_pileup_macs3_uint8;
+    options.cap = frag ? -1 : max_duplicates;
+    options.threads = peak_caller_threads;
+    options.windows.treatment_local = control.empty() && !macs_no_lambda;
+    options.windows.slocal = frag_lambda_slocal;
+    options.windows.llocal = frag_lambda_llocal;
+    options.windows.fragment_windows = frag;
+    std::string error;
+    std::vector<chromap::peaks::BamFragmentTotals> treatment_totals, control_totals;
+    // 0: streamed; 1: failed; 2: out of coordinate order.
+    auto read_text = [&](const std::vector<std::string>& paths, bool is_control,
+                         chromap::peaks::BamStreamTracks* counts,
+                         std::vector<chromap::peaks::BamFragmentTotals>* totals) {
+      chromap::peaks::TextFragmentOptions o = options;
+      o.windows.control = is_control;
+      if (is_control) o.windows.d = macs_no_lambda ? 0 : int32_t(float(treatment_fragment_length));
+      chromap::peaks::TextFragmentStats text;
+      const auto result = chromap::peaks::StreamTextFragments(paths, o, counts, totals, &text, &error);
+      if (result == chromap::peaks::BamStreamResult::unsorted) return 2;
+      if (result != chromap::peaks::BamStreamResult::ok) return 1;
+      if (text.malformed) {
+        std::cerr << "[RapidMACS] " << text.malformed << " BEDPE line"
+                  << (text.malformed == 1 ? "" : "s") << " in the "
+                  << (is_control ? "control" : "treatment")
+                  << " could not be parsed and were skipped; examples:\n";
+        for (const auto& example : text.examples) std::cerr << "[RapidMACS]   " << example << "\n";
+      }
+      const auto& st = counts->stats;
+      std::fprintf(stderr,
+                   "[RapidMACS] %s: %lld %s lines, %lld fragments parsed, %lld retained, "
+                   "%lld coordinate duplicates removed, %lld lines skipped; %zu pieces, %d readers\n",
+                   paths.size() == 1 ? paths[0].c_str() : "pooled text fragments",
+                   static_cast<long long>(st.records_read), frag ? "FRAG" : "BEDPE",
+                   static_cast<long long>(st.fragments_parsed),
+                   static_cast<long long>(st.fragments_retained),
+                   static_cast<long long>(st.duplicates_removed),
+                   static_cast<long long>(st.records_skipped), text.pieces, text.readers);
+      return 0;
+    };
+    auto unsorted_message = [&](const std::vector<std::string>& paths) {
+      std::string names;
+      for (const auto& x : paths) names += (names.empty() ? "" : ", ") + x;
+      return names;
+    };
+    int status = read_text(treatment_files, false, &treatment_counts, &treatment_totals);
+    if (status == 0) {
+      int64_t length_bases = treatment_counts.stats.fragment_bp_parsed;
+      int64_t length_count = treatment_counts.stats.fragments_parsed;
+      if (bam_mean_mode == "macs3-last" && !treatment_totals.empty()) {
+        length_bases = treatment_totals.back().bases;
+        length_count = treatment_totals.back().count;
+      }
+      if (!length_count) {
+        std::cerr << "No usable fragments for the treatment mean in "
+                  << unsorted_message(treatment_files) << "\n";
+        return 1;
+      }
+      if (frag) {
+        treatment_fragment_length = FragmentFileMeanLength(treatment_counts.stats);
+      } else {
+        // BEDPEParser.build_petrack: the float32 total divided by the count.
+        treatment_fragment_length = static_cast<float>(
+            static_cast<float>(length_bases) / static_cast<float>(length_count));
+      }
+      if (treatment_files.size() > 1 || !bam_mean_mode.empty()) {
+        fprintf(stderr, "[RapidMACS] treatment_mean_mode=%s fragments=%lld bases=%lld mean_bp=%.9g\n",
+                bam_mean_mode == "macs3-last" ? "macs3-last" : "pooled",
+                (long long)length_count, (long long)length_bases, treatment_fragment_length);
+      }
+      if (!control_files.empty())
+        status = read_text(control_files, true, &control_counts, &control_totals);
+    }
+    if (status == 1) {
+      std::cerr << error << "\n";
+      return 1;
+    }
+    if (status == 2) {
+      // The sequential loader (collect and sort) reads each file again from
+      // its start, as the paired-end fallback for unsorted BAM does.
+      const bool single = treatment_files.size() == 1 && control_files.size() <= 1;
+      if (!single) {
+        std::cerr << "[RapidMACS] input out of coordinate order in "
+                  << unsorted_message(treatment_files)
+                  << (control_files.empty() ? "" : " or " + unsorted_message(control_files))
+                  << "; pooled files must be coordinate-sorted (sort -k1,1 -k2,2n)\n";
+        return 1;
+      }
+      if (input == "-" || control == "-") {
+        std::cerr << "[RapidMACS] standard input is not coordinate-sorted; sort it "
+                     "(sort -k1,1 -k2,2n)\n";
+        return 1;
+      }
+      std::cerr << "[RapidMACS] " << input_format << " records out of coordinate order in "
+                << unsorted_message(treatment_files)
+                << (control_files.empty() ? "" : " or " + unsorted_message(control_files))
+                << "; falling back to collect and sort\n";
+      treatment_fragment_length = 0.0;
+      treatment_counts = chromap::peaks::BamStreamTracks();
+      control_counts = chromap::peaks::BamStreamTracks();
+    } else {
+      use_stream = true;
+      treatment_stats = treatment_counts.stats;
+      control_stats = control_counts.stats;
+      profile_frags = treatment_stats.fragments_retained;
+      if (profile_coll)
+        profile_coll->Record("stream_text_runs", start, chromap::peaks::StageProfileCollector::Now(),
+                             profile_frags, treatment_counts.chroms.size(), 0, "live_integer_runs");
+    }
+  }
+  if (!use_stream) {
     const auto start = chromap::peaks::StageProfileCollector::Now();
     if (!LoadTreatmentAndControl(input_format, input, control, &chs,
                                  &treatment_stats, &control_chs,
@@ -1725,8 +2076,10 @@ int main(int argc, char** argv) {
                            "included_in_load_fragments;not_timed_separately");
     }
   }
-  if (!streamed && treatment_stats.fragments_parsed > 0) {
-    if (input_format == "BEDPE") {
+  if (!use_stream && treatment_stats.fragments_parsed > 0) {
+    if (input_format == "FRAG") {
+      treatment_fragment_length = FragmentFileMeanLength(treatment_stats);
+    } else if (input_format == "BEDPE") {
       // BEDPEParser.build_petrack explicitly casts the accumulated length to
       // float32 before division; BAMPEParser divides the integer totals and
       // only rounds on assignment. The one-ULP distinction propagates into
@@ -1761,7 +2114,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (!pileup_bdg.empty()) {
-    if (!(streamed ? chromap::peaks::WriteBamBinnedPileup(treatment_counts, pileup_bdg, bin_width)
+    if (!(use_stream ? chromap::peaks::WriteBamBinnedPileup(treatment_counts, pileup_bdg, bin_width)
                    : chromap::peaks::WritePileupBedGraph(pileup_bdg, chs, bin_width, ext_size))) {
       std::cerr << "Failed to write pileup bedGraph: " << pileup_bdg << "\n";
       return 1;
@@ -1787,8 +2140,11 @@ int main(int argc, char** argv) {
     pr.treatment_fragment_length_bp = treatment_fragment_length;
     pr.keep_duplicates_all = max_duplicates < 0;
     pr.scale_to_large = scale_to_large;
+    pr.fragment_windows = input_format == "FRAG";
     pr.no_lambda = macs_no_lambda;
     pr.call_summits = macs_bed_call_summits;
+    pr.macs2_subpeaks = macs2;
+    pr.macs310_subpeaks = macs310_subpeaks;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.peak_caller_threads = peak_caller_threads;
     pr.stream_score_mode = stream_score_mode;
@@ -1803,21 +2159,21 @@ int main(int argc, char** argv) {
     const bool release_fragments_after_workspace = frag_score_fe_bdg.empty();
     const std::vector<chromap::peaks::ChromFragments>* control_ptr =
         control.empty() ? nullptr : &control_chs;
-    if (streamed && !frag_score_fe_bdg.empty() &&
+    if (use_stream && !frag_score_fe_bdg.empty() &&
         !chromap::peaks::WriteBamFoldEnrichment(treatment_counts, frag_score_fe_bdg,
                                                 frag_lambda_effective_genome, frag_lambda_llocal,
                                                 frag_score_pseudocount)) {
       std::cerr << "Failed to write MACS3-style FE score bedGraph\n";
       return 1;
     }
-    if (streamed && io.treat_bdg.empty() && io.lambda_bdg.empty() && io.ppois_bdg.empty()) {
+    if (use_stream && io.treat_bdg.empty() && io.lambda_bdg.empty() && io.ppois_bdg.empty()) {
       if (!chromap::peaks::CallBamStreamPeaks(
               &treatment_counts, control.empty() ? nullptr : &control_counts, pr,
               macs3_frag_narrowpeak_out, macs3_frag_summits_out, profile_coll.get(), &err)) {
         std::cerr << err << "\n";
         return 1;
       }
-    } else if (streamed) {
+    } else if (use_stream) {
       chromap::peaks::Macs3FragPeakWorkspace workspace;
       const auto start = chromap::peaks::StageProfileCollector::Now();
       if (!chromap::peaks::BuildBamStreamTracks(treatment_counts,
@@ -1852,10 +2208,11 @@ int main(int argc, char** argv) {
                                                                &nl);
       profile_out_peaks = nl;
     }
-    if (!streamed && !frag_score_fe_bdg.empty()) {
+    if (!use_stream && !frag_score_fe_bdg.empty()) {
       if (!chromap::peaks::WriteFragMacs3BdgcmpScoreBedGraphs(
               "", frag_score_fe_bdg, chs, frag_pileup_max_count, frag_pileup_macs3_uint8,
-              frag_lambda_effective_genome, frag_lambda_llocal, frag_score_pseudocount)) {
+              frag_lambda_effective_genome, frag_lambda_llocal, frag_score_pseudocount,
+              input_format == "FRAG")) {
         std::cerr << "Failed to write MACS3-style FE score bedGraph\n";
         return 1;
       }
@@ -1872,7 +2229,7 @@ int main(int argc, char** argv) {
     if (!frag_lambda_bdg.empty()) {
       if (!chromap::peaks::WriteFragMacs3NoControlLambdaBedGraph(
               frag_lambda_bdg, chs, frag_pileup_max_count, frag_pileup_macs3_uint8,
-              frag_lambda_effective_genome, frag_lambda_llocal)) {
+              frag_lambda_effective_genome, frag_lambda_llocal, input_format == "FRAG")) {
         std::cerr << "Failed to write frag lambda bedGraph: " << frag_lambda_bdg << "\n";
         return 1;
       }
@@ -1881,7 +2238,7 @@ int main(int argc, char** argv) {
       if (!chromap::peaks::WriteFragMacs3BdgcmpScoreBedGraphs(
               frag_score_ppois_bdg, frag_score_fe_bdg, chs, frag_pileup_max_count,
               frag_pileup_macs3_uint8, frag_lambda_effective_genome, frag_lambda_llocal,
-              frag_score_pseudocount)) {
+              frag_score_pseudocount, input_format == "FRAG")) {
         std::cerr << "Failed to write MACS3-style score bedGraph(s)\n";
         return 1;
       }

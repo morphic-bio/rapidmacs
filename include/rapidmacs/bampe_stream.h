@@ -72,13 +72,14 @@ struct BamWindowParams {
   BamReaderPool* pool = nullptr;
   std::string reader_command;
   int32_t piece_lo = INT32_MIN, piece_hi = INT32_MAX;
-  bool control = false, treatment_local = false, summit_parity = true;
+  bool control = false, treatment_local = false;
+  bool fragment_windows = false;  // Macs3FragPeakPipelineParams::fragment_windows
   int32_t d = 0, slocal = 1000, llocal = 10000, bin_width = 0, extension = 0;
 };
 
 struct BamChromRuns {
-  // Treatment uses span, local background and (odd widths only) summit
-  // window. Control uses d, slocal and llocal in parameter order.
+  // Treatment uses span and local background. Control uses d, slocal and
+  // llocal in parameter order.
   BamDepthCurve curves[4], corrections[4];
   std::vector<std::unique_ptr<BamChromRuns>> pieces;
   size_t fields = 0;
@@ -113,6 +114,32 @@ bool StreamSortedFragmentTracks(macs3::FragmentIterator& iter,
 bool StreamSortedFragmentFilePieces(const std::string& path, int threads,
                                     const Macs3FragPeakPipelineParams& params,
                                     BamStreamTracks* output, std::string* error);
+// Text fragments: BEDPE (three columns, or six and more with both mates on one
+// chromosome, as LoadFragmentsFromBedpe accepts them) and FRAG with a count
+// column. A regular uncompressed or BGZF file is cut and read by several
+// readers; gzip and standard input are read by one. Several files of a role
+// are pooled with one duplicate cap across all of them, chromosome by
+// chromosome, which needs uncompressed or BGZF files.
+struct TextFragmentOptions {
+  bool frag = false;                // FRAG columns, otherwise BEDPE
+  int32_t frag_max_count = 0;       // FRAG: cap on the count column; 0 = none
+  bool macs3_uint8_counts = true;   // FRAG: counts as MACS3's uint8
+  int cap = 1;                      // BEDPE duplicate cap; -1 keeps all
+  int threads = 1;
+  BamWindowParams windows;
+};
+struct TextFragmentStats {
+  int64_t malformed = 0;             // skipped BEDPE lines
+  std::vector<std::string> examples; // the first few of them
+  size_t pieces = 0;
+  int readers = 0;
+  int64_t rows = 0, row_bases = 0;  // FRAG: rows, without their counts
+};
+BamStreamResult StreamTextFragments(const std::vector<std::string>& paths,
+                                    const TextFragmentOptions& options, BamStreamTracks* out,
+                                    std::vector<BamFragmentTotals>* totals,
+                                    TextFragmentStats* text, std::string* error);
+
 bool CountUnsortedBam(const std::string& path, int threads, int duplicate_cap,
                       const BamWindowParams& params, BamStreamTracks* output, std::string* error);
 

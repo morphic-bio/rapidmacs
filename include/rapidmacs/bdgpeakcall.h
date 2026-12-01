@@ -42,6 +42,21 @@ bool RunMacs3StyleBdgPeakCallFromBedGraph(const std::string& path_bdg,
                                           float cutoff, int32_t min_length,
                                           int32_t max_gap);
 
+// How a peak is divided into subpeaks (--call-summits). MACS2 2.2.9.1 and MACS3
+// through 3.0.4 have one set of rules, MACS3 3.0.5 and 3.1.0 another. The
+// default is the rules of 3.1.0 with one error corrected: 3.1.0 marks a summit
+// whose smoothed slope is 0 twice and then drops both marks, and whether a slope
+// is 0 depends there on rounding errors (docs/methodology.md, section 8.1).
+// kMacs310Subpeaks keeps that. An int parameter takes these, so `true` is the
+// default.
+enum { kNoSubpeaks = 0, kMacs3Subpeaks = 1, kMacs2Subpeaks = 2, kMacs310Subpeaks = 3 };
+inline int SubpeakRule(bool call_summits, bool macs2, bool macs310) {
+  return !call_summits ? kNoSubpeaks
+         : macs2       ? kMacs2Subpeaks
+         : macs310     ? kMacs310Subpeaks
+                       : kMacs3Subpeaks;
+}
+
 // MACS3-style narrowPeak + summits: regions from ppois bdg (same as
 // `bdgpeakcall` on that track). By default, summit is the midpoint of the
 // treat-pileup-maximal above-cutoff subsegment. The track overload's optional
@@ -70,7 +85,7 @@ bool RunMacs3FragPpoisNarrowPeaksFromTracks(
     bool cutoff_is_qvalue = false,
     bool macs3_float_qvalue_math = false,
     const std::vector<std::vector<int32_t>>* pos_array_positions = nullptr,
-    bool call_summits = false,
+    int subpeaks = kNoSubpeaks,
     double fold_enrichment_cutoff = 0.0);
 
 // Compatibility overload used by the MACS3 BED/Signac profile and by callers
@@ -104,7 +119,7 @@ bool CollectMacs3FragNarrowPeakRowsFromTracks(
     const std::vector<int32_t>* pos_array_positions = nullptr,
     bool macs3_float_peak_scores = false,
     const std::map<double, double>* region_p_to_q = nullptr,
-    bool call_summits = false,
+    int subpeaks = kNoSubpeaks,
     // Alternative to pos_array_positions for the same positions, stored
     // packed. At most one of the two is used (the packed one when non-empty).
     const Macs3PackedPositions* packed_positions = nullptr);
@@ -114,7 +129,7 @@ bool CollectMacs3FragNarrowPeakRowsFromSavedScores(
     const std::string& chrom_name, const Macs3BdgTrack& ppois,
     const Macs3BdgTrack& treat, const Macs3BdgTrack& lambda, float cutoff,
     int32_t min_length, int32_t max_gap, std::vector<Macs3FragNarrowPeakRow>* rows,
-    const std::vector<int32_t>* pos_array_positions, bool call_summits);
+    const std::vector<int32_t>* pos_array_positions, int subpeaks);
 
 // Region selection may use a qscore track while summit p/q values continue to
 // be evaluated from the original ppois track.
@@ -126,7 +141,7 @@ bool CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
     std::vector<Macs3FragNarrowPeakRow>* rows,
     const std::vector<int32_t>* pos_array_positions = nullptr,
     bool macs3_float_peak_scores = false,
-    bool call_summits = false);
+    int subpeaks = kNoSubpeaks);
 
 // Optional p_to_q: genome-wide pscore -> qscore table (round-5 keys).
 // If non-null and non-empty, qscore is looked up from this table (matches

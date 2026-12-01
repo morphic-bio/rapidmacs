@@ -59,7 +59,8 @@ bool WriteFragSpanPileupBedGraph(const std::string& path,
 bool WriteFragMacs3NoControlLambdaBedGraph(
     const std::string& path, const std::vector<ChromFragments>& by_chrom,
     int32_t max_count, bool macs3_uint8_counts, int64_t effective_genome_size,
-    int32_t llocal_bp);
+    int32_t llocal_bp,
+    bool fragment_windows = true);  // false: BAMPE, BEDPE (twice half the width)
 
 // MACS3 `bdgcmp` parity on `*_treat_pileup.bdg` vs `*_control_lambda.bdg`:
 // merge breakpoints like BedGraph.make_ScoreTrackII_for_macs (stops when either
@@ -72,7 +73,7 @@ bool WriteFragMacs3BdgcmpScoreBedGraphs(
     const std::string& path_ppois, const std::string& path_fe,
     const std::vector<ChromFragments>& by_chrom, int32_t max_count,
     bool macs3_uint8_counts, int64_t effective_genome_size, int32_t llocal_bp,
-    double pseudocount);
+    double pseudocount, bool fragment_windows = true);
 
 // Same scoring as WriteFragMacs3BdgcmpScoreBedGraphs but reads treat/lambda from
 // existing bedGraphs (no scratch rebuild from fragments). Use when those files

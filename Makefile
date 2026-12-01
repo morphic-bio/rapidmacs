@@ -86,6 +86,7 @@ LIB_SOURCES = \
     src/macs3_frag_sweep.cc \
     src/macs3_pos_array.cc \
     src/peak_io.cc \
+    src/se_stream.cc \
     src/signac_bed_projection.cc \
     src/stage_profile.cc \
     src/streaming.cc
@@ -101,7 +102,7 @@ CLI = $(BINDIR)/rapidmacs
         test test-unit \
         test-legacy-streaming-100k test-macs3-frag-100k \
         test-chipseq test-cutrun test-keepdup test-singleton-parity test-frag-max-count \
-        test-genome-size test-local-windows
+        test-single-end test-genome-size test-local-windows test-text-fragments test-macs2
 
 all: rapidmacs
 
@@ -150,11 +151,20 @@ test-keepdup: $(CLI)
 test-singleton-parity: $(CLI)
 	tests/run_singleton_parity.sh
 
+test-single-end: $(CLI)
+	tests/run_single_end_parity.sh
+
+test-text-fragments: $(CLI)
+	tests/run_text_fragments_parity.sh
+
 test-genome-size: $(CLI)
 	tests/run_genome_size.sh
 
 test-local-windows: $(CLI)
 	tests/run_local_windows.sh
+
+test-macs2: $(CLI)
+	tests/run_macs2.sh
 
 test-frag-max-count: $(CLI)
 	tests/run_frag_max_count_parity.sh
@@ -163,8 +173,8 @@ test-frag-max-count: $(CLI)
 test-unit: $(LIB)
 	tests/run_unit_tests.sh
 
-test: test-unit test-keepdup test-singleton-parity test-genome-size test-local-windows test-frag-max-count test-legacy-streaming-100k test-macs3-frag-100k \
-      test-chipseq test-cutrun
+test: test-unit test-keepdup test-singleton-parity test-single-end test-text-fragments test-genome-size test-local-windows test-macs2 test-frag-max-count \
+      test-legacy-streaming-100k test-macs3-frag-100k test-chipseq test-cutrun
 
 clean:
 	rm -rf $(OBJDIR) $(LIBDIR) $(BINDIR)

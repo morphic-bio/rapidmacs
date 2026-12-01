@@ -1,5 +1,7 @@
 #include "rapidmacs/bampe_stream.h"
 #include "pooled_bam_input.h"
+#include "text_lines.h"
+#include <fcntl.h>
 #include <omp.h>
 #include <numeric>
 #include "fragment_line_parser.h"
@@ -141,18 +143,21 @@ class LiveConsumers {
       workers_[n_].Init(&curves[n_], w / 2, right, low, high);
       ++n_;
     };
+    // A fragment-file window is exactly as wide as asked (MACS3 PETrackII,
+    // pileup_from_LRC_centers_as_list); a BAMPE or BEDPE window is twice half
+    // the width (PETrackI.pileup_a_chromosome_c).
+    const auto right = [&](int w) { return pr.fragment_windows ? w - w / 2 : w / 2; };
     if (pr.control) {
       if (pr.d) {
-        window(pr.d, pr.d / 2, 0, hi);
-        if (pr.slocal) window(pr.slocal, pr.slocal / 2, 0, hi);
-        if (pr.llocal > pr.slocal) window(pr.llocal, pr.llocal / 2, 0, hi);
+        window(pr.d, right(pr.d), 0, hi);
+        if (pr.slocal) window(pr.slocal, right(pr.slocal), 0, hi);
+        if (pr.llocal > pr.slocal) window(pr.llocal, right(pr.llocal), 0, hi);
       }
     } else {
       workers_[0].Init(&curves[0], -1, 0, 0, hi);
       ++n_;
       if (pr.treatment_local) {
-        window(pr.llocal, pr.llocal - pr.llocal / 2, INT32_MIN, INT32_MAX);
-        if (pr.summit_parity && pr.llocal % 2) window(pr.llocal, pr.llocal / 2, 0, INT32_MAX);
+        window(pr.llocal, right(pr.llocal), INT32_MIN, INT32_MAX);
       }
     }
     chrom->fields = n_;
@@ -1006,7 +1011,7 @@ bool StreamSortedFragmentTracks(macs3::FragmentIterator& iter,
                                 std::string* error) {
   BamWindowParams windows;
   windows.treatment_local = !params.no_lambda;
-  windows.summit_parity = params.byte_parity_summits;
+  windows.fragment_windows = true;
   windows.llocal = params.llocal_bp;
   int32_t chrom_id = -1, previous = -1;
   std::unique_ptr<ChromosomeRing> ring;
@@ -1174,7 +1179,7 @@ bool ReadFragmentPieces(const std::string& path, int threads,
                         BamStreamTracks* out, std::string* error) {
   BamWindowParams windows;
   windows.treatment_local = !params.no_lambda;
-  windows.summit_parity = params.byte_parity_summits;
+  windows.fragment_windows = true;
   windows.llocal = params.llocal_bp;
   std::vector<std::vector<int32_t>> joints(table->Names().size());
   for (size_t i = 1; i < cuts.size(); ++i) joints[cuts[i].tid].push_back(cuts[i].pos);
@@ -1401,6 +1406,711 @@ bool CountUnsortedBam(const std::string& path, int threads, int cap, const BamWi
   out->stats = stats;
   error->clear();
   return true;
+}
+// ===========================================================================
+// Text fragments (BEDPE and FRAG) through the rings and the joint corrections
+// of this file.
+// ===========================================================================
+namespace {
+using namespace textio;
+
+// Edge fragments lie within this distance of a joint: the reach of their
+// windows plus the cap history (kWait) a joint could otherwise cut off.
+struct TextReach {
+  explicit TextReach(const BamWindowParams& w) {
+    const int64_t span = std::max<int64_t>(w.d, std::max<int64_t>(w.slocal, w.llocal));
+    reach = (span + 1) / 2 + 1;
+    if (w.bin_width) reach = std::max<int64_t>(reach, int64_t(w.extension) / 2 + w.bin_width);
+    guard = reach + kWait;
+  }
+  int64_t reach, guard;
+};
+
+struct TextFragment {
+  int32_t start, end;
+  int32_t weight;  // pileup weight (FRAG: after the count options)
+  int32_t raw;     // FRAG: the count column; BEDPE: 1
+};
+
+class TextFragmentParser {
+ public:
+  TextFragmentParser(const TextFragmentOptions& options, TextFragmentStats* stats, std::string path)
+      : options_(options), stats_(stats), path_(std::move(path)) {}
+  // 1 for a fragment, 0 for a line that gives none (comment, malformed BEDPE
+  // line, FRAG row of weight zero). A malformed FRAG line throws.
+  int Parse(const char* b, size_t n, const char** chrom, size_t* chrom_len, TextFragment* f) {
+    const char* e = b + n;
+    while (e > b && IsSpace(e[-1])) --e;
+    while (b < e && IsSpace(*b)) ++b;
+    if (b == e || *b == '#') return 0;
+    if (!options_.frag && (StartsWith(b, e, "track") || StartsWith(b, e, "browser"))) return 0;
+    return options_.frag ? ParseFrag(b, e, chrom, chrom_len, f)
+                         : ParseBedpe(b, e, chrom, chrom_len, f);
+  }
+
+ private:
+  static bool IsSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+  }
+  static bool StartsWith(const char* b, const char* e, const char* prefix) {
+    const size_t n = std::strlen(prefix);
+    return size_t(e - b) >= n && !std::memcmp(b, prefix, n);
+  }
+  // strtol's base-10 grammar over a whole field, within int32.
+  static bool Int32(const char* b, const char* e, int32_t* out) {
+    while (b < e && IsSpace(*b)) ++b;
+    bool neg = false;
+    if (b < e && (*b == '+' || *b == '-')) neg = *b++ == '-';
+    if (b == e) return false;
+    int64_t v = 0;
+    for (; b < e; ++b) {
+      if (*b < '0' || *b > '9') return false;
+      v = v * 10 + (*b - '0');
+      if (v > (int64_t(1) << 40)) return false;
+    }
+    if (neg) v = -v;
+    if (v < INT32_MIN || v > INT32_MAX) return false;
+    *out = int32_t(v);
+    return true;
+  }
+  int ParseBedpe(const char* b, const char* e, const char** chrom, size_t* chrom_len,
+                 TextFragment* f) {
+    // Six or more fields mean bedtools' mate columns.
+    const char* fb[7];
+    int nf = 0;
+    const char* at = b;
+    fb[nf++] = b;
+    while (nf < 7) {
+      const char* t = static_cast<const char*>(std::memchr(at, '\t', size_t(e - at)));
+      if (!t) break;
+      fb[nf++] = at = t + 1;
+    }
+    auto end_of = [&](int i) { return i + 1 < nf ? fb[i + 1] - 1 : e; };
+    int32_t s1, e1, s2, e2;
+    bool ok = false;
+    if (nf >= 6) {
+      const size_t l0 = size_t(end_of(0) - fb[0]), l3 = size_t(end_of(3) - fb[3]);
+      if (l0 == l3 && !std::memcmp(fb[0], fb[3], l0) && Int32(fb[1], end_of(1), &s1) &&
+          Int32(fb[2], end_of(2), &e1) && Int32(fb[4], end_of(4), &s2) &&
+          Int32(fb[5], end_of(5), &e2)) {
+        f->start = std::min(s1, s2);
+        f->end = std::max(e1, e2);
+        ok = l0 > 0;
+      }
+    } else if (nf >= 3 && Int32(fb[1], end_of(1), &f->start) && Int32(fb[2], end_of(2), &f->end)) {
+      ok = end_of(0) > fb[0];
+    }
+    if (!ok || f->start < 0 || f->end <= f->start) {
+      ++stats_->malformed;
+      if (stats_->examples.size() < 5)
+        stats_->examples.push_back(std::string(b, size_t(std::min<ptrdiff_t>(e - b, 80))));
+      return 0;
+    }
+    *chrom = fb[0];
+    *chrom_len = size_t(end_of(0) - fb[0]);
+    f->weight = f->raw = 1;
+    return 1;
+  }
+  int ParseFrag(const char* b, const char* e, const char** chrom, size_t* chrom_len,
+                TextFragment* f) {
+    line_.assign(b, size_t(e - b));
+    macs3::internal::ParsedFragmentLine rec;
+    const char* reason = nullptr;
+    const auto status = macs3::internal::ParseFragmentLine(&line_[0], line_.size(), &rec, &reason);
+    if (status == macs3::internal::LineStatus::kSkip) return 0;
+    if (status == macs3::internal::LineStatus::kError)
+      throw std::runtime_error(path_ + ": " + reason);
+    if (!rec.count || rec.count > uint32_t(INT32_MAX))
+      throw std::runtime_error(path_ + ": fragment count outside positive int32 range");
+    const int32_t raw = int32_t(rec.count);
+    ++stats_->rows;
+    stats_->row_bases += int64_t(rec.end) - rec.start;
+    int32_t w = raw;
+    if (options_.frag_max_count > 0) w = std::min(w, options_.frag_max_count);
+    if (options_.macs3_uint8_counts) w = uint8_t(w);
+    if (!w) return 0;
+    f->start = rec.start;
+    f->end = rec.end;
+    f->weight = w;
+    f->raw = raw;
+    *chrom = rec.chrom;
+    *chrom_len = std::strlen(rec.chrom);
+    return 1;
+  }
+  const TextFragmentOptions& options_;
+  TextFragmentStats* stats_;
+  std::string path_;
+  std::string line_;
+};
+
+struct TextCut {
+  int64_t offset;  // of a line start; plain: byte offset; BGZF: virtual offset
+  std::string chrom;
+  int32_t pos;
+};
+
+// A BGZF stream between two virtual offsets that are line starts.
+class BgzfRangeSource : public LineSource {
+ public:
+  BgzfRangeSource(const std::string& path, int64_t begin, int64_t limit)
+      : fp_(bgzf_open(path.c_str(), "r"), bgzf_close), limit_(limit) {
+    if (!fp_ || (begin > 0 && bgzf_seek(fp_.get(), begin, SEEK_SET) < 0))
+      throw std::runtime_error(path + ": cannot open or seek BGZF piece");
+  }
+
+ protected:
+  int64_t Fill(char* dst, size_t room) override {
+    size_t wanted = room;
+    if (limit_ >= 0) {
+      if (bgzf_tell(fp_.get()) >= limit_) return 0;
+      if (bgzf_peek(fp_.get()) < 0) return fp_->errcode ? -1 : 0;
+      const int64_t current = bgzf_tell(fp_.get());
+      if (current >= limit_) return 0;
+      wanted = std::min<size_t>(room, size_t(fp_->block_length - fp_->block_offset));
+      if ((current >> 16) == (limit_ >> 16)) wanted = std::min<size_t>(wanted, size_t(limit_ - current));
+    }
+    return bgzf_read(fp_.get(), dst, wanted);
+  }
+
+ private:
+  std::unique_ptr<BGZF, decltype(&bgzf_close)> fp_;
+  int64_t limit_;
+};
+
+// One text file: how it can be cut, and readers of its parts.
+class TextFile {
+ public:
+  enum Kind { kPlain, kBgzf, kStream };
+  explicit TextFile(const std::string& path) : path_(path) {
+    struct stat st;
+    if (path != "-" && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+      size_ = st.st_size;
+      std::unique_ptr<BGZF, decltype(&bgzf_close)> probe(bgzf_open(path.c_str(), "r"), bgzf_close);
+      if (!probe) throw std::runtime_error("failed to open " + path);
+      const int compression = bgzf_compression(probe.get());
+      kind_ = compression == 0 ? kPlain : compression == 2 ? kBgzf : kStream;
+      if (kind_ == kPlain) {
+        fd_ = open(path.c_str(), O_RDONLY);
+        if (fd_ < 0) throw std::runtime_error("failed to open " + path);
+      }
+    } else {
+      kind_ = kStream;
+    }
+  }
+  ~TextFile() {
+    if (fd_ >= 0) close(fd_);
+  }
+  TextFile(const TextFile&) = delete;
+  TextFile& operator=(const TextFile&) = delete;
+  Kind kind() const { return kind_; }
+  const std::string& path() const { return path_; }
+  int64_t size() const { return size_; }
+  // Bytes of the compressed or plain file before a cut; the whole file at -1.
+  int64_t BytesAt(int64_t offset) const {
+    if (offset < 0) return size_;
+    return kind_ == kBgzf ? offset >> 16 : offset;
+  }
+  std::unique_ptr<LineSource> Lines(int64_t begin, int64_t end, int threads) const {
+    if (kind_ == kPlain)
+      return std::unique_ptr<LineSource>(new RangeSource(fd_, begin, end < 0 ? size_ : end));
+    if (kind_ == kBgzf)
+      return std::unique_ptr<LineSource>(new BgzfRangeSource(path_, begin, end));
+    return std::unique_ptr<LineSource>(new BgzfSource(path_, threads));
+  }
+  // The first line at or after byte `probe` that parses as a fragment. For
+  // BGZF, the first such line in a block whose compressed start is at or after
+  // it, skipping the line in progress, which belongs to the piece before.
+  bool CutAt(int64_t probe, TextFragmentParser& parser, TextCut* cut) const {
+    if (kind_ == kPlain) return PlainCutAt(probe, parser, cut);
+    std::unique_ptr<FILE, int (*)(FILE*)> raw(fopen(path_.c_str(), "rb"), fclose);
+    std::unique_ptr<BGZF, decltype(&bgzf_close)> fp(bgzf_open(path_.c_str(), "r"), bgzf_close);
+    if (!raw || !fp) return false;
+    const int64_t block = probe <= 0 ? 0 : NextBgzfBlock(raw.get(), probe, size_);
+    if (block < 0 || bgzf_seek(fp.get(), block << 16, SEEK_SET) < 0) return false;
+    kstring_t line = {0, 0, nullptr};
+    std::unique_ptr<kstring_t, void (*)(kstring_t*)> guard(&line, [](kstring_t* k) { free(k->s); });
+    if (block > 0 && bgzf_getline(fp.get(), '\n', &line) < 0) return false;
+    return WalkTo(fp.get(), &line, parser, cut, nullptr);
+  }
+  // Exact starts of every chromosome's lines, in file order.
+  bool ChromosomeStarts(TextFragmentParser& parser, std::vector<TextCut>* starts) const {
+    starts->clear();
+    if (kind_ == kStream) return false;
+    TextCut cut;
+    if (!CutAt(0, parser, &cut)) return true;  // no fragments at all
+    starts->push_back(cut);
+    for (;;) {
+      TextCut next;
+      bool found = false;
+      if (kind_ == kPlain) {
+        int64_t lo = starts->back().offset, hi = size_;
+        while (hi - lo > 1) {
+          const int64_t mid = lo + (hi - lo) / 2;
+          TextCut at;
+          const bool ok = CutAt(mid, parser, &at);
+          if (!ok || at.chrom != starts->back().chrom) {
+            hi = mid;
+            next = at;
+            found = ok;
+          } else {
+            lo = mid;
+          }
+        }
+      } else {
+        // Bisect over block positions for the last probe still on this
+        // chromosome, then walk line by line to its end.
+        int64_t lo = starts->back().offset >> 16, hi = size_;
+        TextCut last = starts->back();
+        while (hi - lo > 1) {
+          const int64_t mid = lo + (hi - lo) / 2;
+          TextCut at;
+          if (CutAt(mid, parser, &at) && at.chrom == starts->back().chrom) {
+            lo = mid;
+            last = at;
+          } else {
+            hi = mid;
+          }
+        }
+        std::unique_ptr<BGZF, decltype(&bgzf_close)> fp(bgzf_open(path_.c_str(), "r"), bgzf_close);
+        if (!fp || bgzf_seek(fp.get(), last.offset, SEEK_SET) < 0) return false;
+        kstring_t line = {0, 0, nullptr};
+        std::unique_ptr<kstring_t, void (*)(kstring_t*)> guard(&line, [](kstring_t* k) { free(k->s); });
+        found = WalkTo(fp.get(), &line, parser, &next, &starts->back().chrom);
+      }
+      if (!found) break;
+      if (next.offset <= starts->back().offset) return false;
+      starts->push_back(next);
+    }
+    return true;
+  }
+
+ private:
+  // The next line that parses as a fragment; with `other`, on another chromosome.
+  bool WalkTo(BGZF* fp, kstring_t* line, TextFragmentParser& parser, TextCut* cut,
+              const std::string* other) const {
+    for (;;) {
+      const int64_t at = bgzf_tell(fp);
+      if (bgzf_getline(fp, '\n', line) < 0) return false;
+      const char* chrom;
+      size_t len;
+      TextFragment f;
+      if (parser.Parse(line->s, line->l, &chrom, &len, &f) != 1) continue;
+      if (other && other->size() == len && !std::memcmp(other->data(), chrom, len)) continue;
+      *cut = {at, std::string(chrom, len), f.start};
+      return true;
+    }
+  }
+  bool PlainCutAt(int64_t probe, TextFragmentParser& parser, TextCut* cut) const {
+    int64_t at = probe;
+    if (at > 0 && !LineStartAfter(probe - 1, &at)) return false;
+    std::string text;
+    while (at < size_) {
+      int64_t next;
+      if (!ReadPlainLine(at, &text, &next)) return false;
+      const char* chrom;
+      size_t len;
+      TextFragment f;
+      if (parser.Parse(text.data(), text.size(), &chrom, &len, &f) == 1) {
+        *cut = {at, std::string(chrom, len), f.start};
+        return true;
+      }
+      at = next;
+    }
+    return false;
+  }
+  bool LineStartAfter(int64_t from, int64_t* at) const {
+    char buf[65536];
+    for (int64_t p = from; p < size_;) {
+      const ssize_t got = pread(fd_, buf, sizeof buf, p);
+      if (got <= 0) return false;
+      const void* nl = std::memchr(buf, '\n', size_t(got));
+      if (nl) {
+        *at = p + (static_cast<const char*>(nl) - buf) + 1;
+        return true;
+      }
+      p += got;
+    }
+    return false;
+  }
+  bool ReadPlainLine(int64_t at, std::string* text, int64_t* next) const {
+    char buf[4096];
+    text->clear();
+    for (int64_t p = at; p < size_;) {
+      const ssize_t got = pread(fd_, buf, sizeof buf, p);
+      if (got <= 0) return false;
+      const void* nl = std::memchr(buf, '\n', size_t(got));
+      if (nl) {
+        const size_t k = size_t(static_cast<const char*>(nl) - buf);
+        text->append(buf, k);
+        *next = p + int64_t(k) + 1;
+        return true;
+      }
+      text->append(buf, size_t(got));
+      p += got;
+    }
+    *next = size_;
+    return true;
+  }
+  std::string path_;
+  Kind kind_ = kStream;
+  int fd_ = -1;
+  int64_t size_ = 0;
+};
+
+// The fragments of one line source.
+class FragmentLines {
+ public:
+  FragmentLines(std::unique_ptr<LineSource> source, TextFragmentParser& parser)
+      : source_(std::move(source)), parser_(parser) {}
+  // False at the end.
+  bool Next() {
+    const char* line;
+    size_t n;
+    while (source_->Next(&line, &n)) {
+      ++lines_;
+      const char* chrom;
+      size_t len;
+      if (parser_.Parse(line, n, &chrom, &len, &fragment_) != 1) continue;
+      // The line buffer moves on; keep the name of the current chromosome.
+      if (chrom_.size() != len || std::memcmp(chrom_.data(), chrom, len)) chrom_.assign(chrom, len);
+      return true;
+    }
+    return false;
+  }
+  const std::string& chrom() const { return chrom_; }
+  const TextFragment& fragment() const { return fragment_; }
+  int64_t lines() const { return lines_; }
+
+ private:
+  std::unique_ptr<LineSource> source_;
+  TextFragmentParser& parser_;
+  std::string chrom_;
+  TextFragment fragment_{0, 0, 0, 0};
+  int64_t lines_ = 0;
+};
+
+using TextJoints = std::map<std::string, std::vector<int32_t>>;
+
+struct TextPiece {
+  BamStreamTracks tracks;
+  TextFragmentStats stats;
+  struct Range {
+    std::string chrom;
+    int32_t first, last;
+  };
+  std::vector<Range> order;
+  std::map<std::string, std::map<Pair, int64_t>> side;  // fragments near a joint
+  std::vector<BamFragmentTotals> totals;                // one per file of the role
+  int64_t lines = 0, parsed = 0, bases = 0, edges = 0;
+  BamStreamResult result = BamStreamResult::ok;
+  std::string error;
+};
+
+// One coordinate-sorted stream, or the streams of several files of one role
+// for one chromosome merged by position, into this piece's rings. With joints,
+// fragments near one go to the side table instead.
+void AddFragments(std::vector<std::unique_ptr<FragmentLines>>& inputs,
+                  const std::vector<size_t>& file_of, const TextFragmentOptions& options,
+                  const TextReach& reach, const TextJoints* joints, TextPiece* piece) {
+  std::unique_ptr<ChromosomeRing> ring;
+  std::string chrom, error;
+  bool have = false;
+  int32_t previous = INT32_MIN;
+  const std::vector<int32_t>* js = nullptr;
+  std::set<std::string> seen;
+  auto later = [&](size_t a, size_t b) {
+    const int32_t sa = inputs[a]->fragment().start, sb = inputs[b]->fragment().start;
+    return sa > sb || (sa == sb && a > b);
+  };
+  std::vector<size_t> heap;
+  for (size_t i = 0; i < inputs.size(); ++i)
+    if (inputs[i]->Next()) heap.push_back(i);
+  std::make_heap(heap.begin(), heap.end(), later);
+  while (!heap.empty()) {
+    std::pop_heap(heap.begin(), heap.end(), later);
+    const size_t i = heap.back();
+    heap.pop_back();
+    const TextFragment f = inputs[i]->fragment();
+    if (!have || inputs[i]->chrom() != chrom) {
+      if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
+      ring.reset();
+      chrom = inputs[i]->chrom();
+      have = true;
+      if (!seen.insert(chrom).second) {
+        piece->result = BamStreamResult::unsorted;
+        return;
+      }
+      piece->order.push_back({chrom, f.start, f.start});
+      js = nullptr;
+      if (joints) {
+        auto it = joints->find(chrom);
+        if (it != joints->end()) js = &it->second;
+      }
+    } else if (f.start < previous) {
+      piece->result = BamStreamResult::unsorted;
+      return;
+    }
+    previous = f.start;
+    piece->order.back().last = f.start;
+    const int64_t length = int64_t(f.end) - f.start;
+    piece->parsed += f.raw;
+    piece->bases += length * f.raw;
+    auto& total = piece->totals[file_of[i]];
+    total.count += f.raw;
+    total.bases += length * f.raw;
+    bool edge = false;
+    if (js) {
+      auto bound = std::lower_bound(js->begin(), js->end(), int64_t(f.start) - reach.guard,
+                                    [](int32_t a, int64_t b) { return int64_t(a) < b; });
+      edge = bound != js->end() && int64_t(*bound) <= int64_t(f.end) + reach.guard;
+    }
+    if (edge) {
+      piece->side[chrom][{f.start, f.end}] += f.weight;
+      ++piece->edges;
+    } else {
+      if (!ring)
+        ring.reset(new ChromosomeRing(&piece->tracks, &piece->tracks.chroms[chrom], options.cap,
+                                      options.windows, false));
+      Fragment g;
+      g.start = f.start;
+      g.end = f.end;
+      g.count = f.weight;
+      if (!ring->Add(f.start, g, &error, f.weight)) throw std::runtime_error(chrom + ": " + error);
+    }
+    if (inputs[i]->Next()) {
+      heap.push_back(i);
+      std::push_heap(heap.begin(), heap.end(), later);
+    }
+  }
+  if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
+  for (const auto& input : inputs) piece->lines += input->lines();
+}
+
+// Adds every piece's side table with the cap across all pieces and builds the
+// correction curves. The pieces hold no fragment near a joint, so nothing is
+// clamped.
+void AddTextCorrections(const std::map<std::string, std::map<Pair, int64_t>>& edges,
+                        const TextFragmentOptions& options, BamStreamTracks* out) {
+  for (const auto& e : edges) {
+    auto& chrom = out->chroms[e.first];
+    std::map<int32_t, std::pair<int64_t, int64_t>> endpoints;
+    for (const auto& pair : e.second) {
+      const int64_t n = options.cap > 0 ? std::min<int64_t>(pair.second, options.cap) : pair.second;
+      out->stats.fragments_retained += n;
+      out->retained_bp += int64_t(pair.first.second - pair.first.first) * n;
+      endpoints[pair.first.first].first += n;
+      endpoints[pair.first.second].second += n;
+    }
+    std::unique_ptr<BamChromRuns> correction(new BamChromRuns());
+    LiveConsumers consumers(options.windows, correction.get(), true, false);
+    for (const auto& row : endpoints) {
+      if (row.second.first > INT32_MAX || row.second.second > INT32_MAX)
+        throw std::runtime_error("text fragment endpoint count exceeds signed 32 bits");
+      consumers.Add({row.first, int32_t(row.second.first), int32_t(row.second.second)});
+    }
+    consumers.Finish(out);
+    if (!chrom.fields) chrom.fields = correction->fields;
+    chrom.pieces.emplace_back(std::move(correction));
+  }
+}
+
+// Runs read(i) for every piece, largest first, on up to `threads` readers.
+template <typename Read>
+int RunTextPieces(int threads, const std::vector<int64_t>& weight, std::vector<TextPiece>* pieces,
+                  Read read) {
+  std::vector<size_t> order(pieces->size());
+  std::iota(order.begin(), order.end(), size_t(0));
+  std::stable_sort(order.begin(), order.end(),
+                   [&](size_t a, size_t b) { return weight[a] > weight[b]; });
+  const int readers =
+      int(std::max<size_t>(1, std::min<size_t>(size_t(std::max(1, threads)), order.size())));
+  std::atomic<size_t> next(0);
+  std::vector<std::thread> pool;
+  for (int r = 0; r < readers; ++r)
+    pool.emplace_back([&] {
+      for (size_t j; (j = next.fetch_add(1)) < order.size();) {
+        auto& piece = (*pieces)[order[j]];
+        try {
+          read(order[j], &piece);
+        } catch (const std::exception& e) {
+          piece.result = BamStreamResult::error;
+          piece.error = e.what();
+        }
+        if (piece.result != BamStreamResult::ok) next.store(order.size());
+      }
+    });
+  for (auto& t : pool) t.join();
+  return readers;
+}
+
+}  // namespace
+
+BamStreamResult StreamTextFragments(const std::vector<std::string>& paths,
+                                    const TextFragmentOptions& options, BamStreamTracks* out,
+                                    std::vector<BamFragmentTotals>* totals,
+                                    TextFragmentStats* text, std::string* error) {
+  try {
+    if (paths.empty() || options.threads < 1 || options.cap == 0 || options.cap < -1)
+      throw std::runtime_error("invalid text fragment parameters");
+    const TextReach reach(options.windows);
+    std::vector<std::unique_ptr<TextFile>> files;
+    for (const auto& path : paths) {
+      files.emplace_back(new TextFile(path));
+      if (paths.size() > 1 && files.back()->kind() == TextFile::kStream)
+        throw std::runtime_error(path + ": several files of a role need uncompressed or "
+                                        "bgzip-compressed text (not gzip or standard input)");
+    }
+    std::vector<TextPiece> pieces;
+    // One parser per piece, so counts and examples need no lock.
+    std::vector<std::vector<std::unique_ptr<TextFragmentParser>>> parsers;
+    // Cuts of a probe do not count its malformed lines: the pieces do.
+    TextFragmentStats ignored;
+    int readers = 1;
+    if (paths.size() == 1) {
+      TextFile& file = *files[0];
+      TextFragmentParser probe(options, &ignored, paths[0]);
+      std::vector<TextCut> cuts(1, TextCut{0, std::string(), -1});
+      if (options.threads > 1 && file.kind() != TextFile::kStream) {
+        const int64_t want = 3 * int64_t(options.threads);
+        for (int64_t k = 1; k < want; ++k) {
+          TextCut cut;
+          if (file.CutAt(file.size() / want * k, probe, &cut) && cut.offset > cuts.back().offset)
+            cuts.push_back(cut);
+        }
+      }
+      TextJoints joints;
+      for (size_t i = 1; i < cuts.size(); ++i) joints[cuts[i].chrom].push_back(cuts[i].pos);
+      for (const auto& j : joints)
+        if (!std::is_sorted(j.second.begin(), j.second.end())) return BamStreamResult::unsorted;
+      pieces.resize(cuts.size());
+      parsers.resize(cuts.size());
+      std::vector<int64_t> weight;
+      for (size_t i = 0; i < cuts.size(); ++i)
+        weight.push_back(file.BytesAt(i + 1 < cuts.size() ? cuts[i + 1].offset : -1) -
+                         file.BytesAt(cuts[i].offset));
+      readers = RunTextPieces(options.threads, weight, &pieces, [&](size_t i, TextPiece* piece) {
+        piece->totals.resize(1);
+        parsers[i].emplace_back(new TextFragmentParser(options, &piece->stats, paths[0]));
+        std::vector<std::unique_ptr<FragmentLines>> inputs;
+        inputs.emplace_back(new FragmentLines(
+            file.Lines(cuts[i].offset, i + 1 < cuts.size() ? cuts[i + 1].offset : -1,
+                       cuts.size() > 1 ? 1 : options.threads),
+            *parsers[i].back()));
+        AddFragments(inputs, {0}, options, reach, cuts.size() > 1 ? &joints : nullptr, piece);
+      });
+    } else {
+      // One task per chromosome of the pooled files, merged by position. Each
+      // file's chromosomes are located by bisection, so nothing is read twice.
+      struct Segment {
+        size_t file;
+        int64_t begin, end;
+      };
+      std::map<std::string, std::vector<Segment>> segments;
+      for (size_t i = 0; i < files.size(); ++i) {
+        std::vector<TextCut> starts;
+        TextFragmentParser probe(options, &ignored, paths[i]);
+        if (!files[i]->ChromosomeStarts(probe, &starts))
+          throw std::runtime_error(paths[i] + ": chromosomes could not be located");
+        for (size_t k = 0; k < starts.size(); ++k) {
+          auto& list = segments[starts[k].chrom];
+          if (!list.empty() && list.back().file == i) {
+            *error = paths[i] + ": lines of " + starts[k].chrom + " are not contiguous";
+            return BamStreamResult::unsorted;
+          }
+          list.push_back({i, k ? starts[k].offset : 0,
+                          k + 1 < starts.size() ? starts[k + 1].offset : -1});
+        }
+      }
+      std::vector<std::string> names;
+      std::vector<int64_t> weight;
+      for (const auto& s : segments) {
+        names.push_back(s.first);
+        int64_t bytes = 0;
+        for (const auto& seg : s.second)
+          bytes += files[seg.file]->BytesAt(seg.end) - files[seg.file]->BytesAt(seg.begin);
+        weight.push_back(bytes);
+      }
+      pieces.resize(names.size());
+      parsers.resize(names.size());
+      readers = RunTextPieces(options.threads, weight, &pieces, [&](size_t t, TextPiece* piece) {
+        piece->totals.resize(paths.size());
+        std::vector<std::unique_ptr<FragmentLines>> inputs;
+        std::vector<size_t> file_of;
+        for (const auto& seg : segments.at(names[t])) {
+          parsers[t].emplace_back(new TextFragmentParser(options, &piece->stats, paths[seg.file]));
+          inputs.emplace_back(new FragmentLines(files[seg.file]->Lines(seg.begin, seg.end, 1),
+                                                *parsers[t].back()));
+          file_of.push_back(seg.file);
+        }
+        AddFragments(inputs, file_of, options, reach, nullptr, piece);
+      });
+    }
+    for (const auto& piece : pieces)
+      if (piece.result == BamStreamResult::error) {
+        *error = piece.error;
+        return piece.result;
+      }
+    std::set<std::string> seen;
+    std::string active;
+    int64_t previous = INT64_MIN;
+    for (const auto& piece : pieces) {
+      if (piece.result == BamStreamResult::unsorted) return piece.result;
+      for (const auto& r : piece.order) {
+        if (seen.empty() || r.chrom != active) {
+          if (!seen.insert(r.chrom).second) return BamStreamResult::unsorted;
+          active = r.chrom;
+          previous = INT64_MIN;
+        }
+        if (r.first < previous) return BamStreamResult::unsorted;
+        previous = r.last;
+      }
+    }
+    *out = BamStreamTracks();
+    *text = TextFragmentStats();
+    totals->assign(paths.size(), BamFragmentTotals());
+    text->readers = readers;
+    text->pieces = pieces.size();
+    std::map<std::string, std::map<Pair, int64_t>> edges;
+    for (auto& piece : pieces) {
+      text->malformed += piece.stats.malformed;
+      for (const auto& x : piece.stats.examples)
+        if (text->examples.size() < 5) text->examples.push_back(x);
+      out->stats.records_read += piece.lines;
+      out->stats.fragments_parsed += piece.parsed;
+      out->stats.fragment_bp_parsed += piece.bases;
+      out->stats.rows_parsed += piece.stats.rows;
+      out->stats.row_bp_parsed += piece.stats.row_bases;
+      for (size_t f = 0; f < piece.totals.size(); ++f) {
+        (*totals)[f].count += piece.totals[f].count;
+        (*totals)[f].bases += piece.totals[f].bases;
+      }
+      out->stats.fragments_retained += piece.tracks.stats.fragments_retained;
+      out->retained_bp += piece.tracks.retained_bp;
+      out->late_pairs += piece.tracks.late_pairs;
+      out->long_pairs += piece.tracks.long_pairs;
+      out->joint_pairs += piece.edges;
+      for (const auto& c : piece.side)
+        for (const auto& e : c.second) edges[c.first][e.first] += e.second;
+      for (auto& c : piece.tracks.chroms) {
+        auto it = out->chroms.find(c.first);
+        if (it == out->chroms.end())
+          out->chroms.emplace(c.first, std::move(c.second));
+        else
+          it->second.pieces.emplace_back(new BamChromRuns(std::move(c.second)));
+      }
+      piece = TextPiece();
+    }
+    AddTextCorrections(edges, options, out);
+    out->stats.records_skipped = text->malformed;
+    // FRAG counts are capped by the count options, not removed as duplicates.
+    out->stats.duplicates_removed =
+        options.frag ? 0 : out->stats.fragments_parsed - out->stats.fragments_retained;
+    error->clear();
+    return BamStreamResult::ok;
+  } catch (const std::exception& e) {
+    *error = e.what();
+    return BamStreamResult::error;
+  }
 }
 }  // namespace peaks
 }  // namespace chromap

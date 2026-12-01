@@ -21,6 +21,7 @@ namespace peaks {
 //   2. ctrl_pv positions (d = llocal_bp): build
 //        start_poss = sort((starts - half) ∪ (ends - half))
 //        end_poss   = sort((starts + half) ∪ (ends + half))
+//      (fragment_windows: start_poss + llocal_bp, as MACS3 does for FRAG)
 //      walk them with the same algorithm (matches
 //      Pileup.se_all_in_one_pileup).
 //   3. pos_array = sorted unique union(treat_pv, ctrl_pv).
@@ -43,7 +44,8 @@ namespace peaks {
 void BuildMacs3PosArrayPositions(std::vector<int32_t> starts,
                                  std::vector<int32_t> ends,
                                  int32_t llocal_bp,
-                                 std::vector<int32_t>* out);
+                                 std::vector<int32_t>* out,
+                                 bool fragment_windows = false);
 
 // Controlled PE mode uses the treatment fragment-span pileup together with
 // the maximum of control endpoint-window pileups at d, slocal, and llocal.

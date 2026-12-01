@@ -83,7 +83,8 @@ void EmitParallelWalkPositions(const std::vector<int32_t>& sorted_starts,
 void BuildMacs3PosArrayPositions(std::vector<int32_t> starts,
                                  std::vector<int32_t> ends,
                                  int32_t llocal_bp,
-                                 std::vector<int32_t>* out) {
+                                 std::vector<int32_t>* out,
+                                 bool fragment_windows) {
   if (out == nullptr) {
     return;
   }
@@ -114,6 +115,7 @@ void BuildMacs3PosArrayPositions(std::vector<int32_t> starts,
   // (well within chrom bounds), so clamping at the right edge has no
   // effect on summit-splitting.
   const int32_t half = llocal_bp / 2;
+  const int32_t right = fragment_windows ? llocal_bp - half : half;
   const size_t n = starts.size();
   std::vector<int32_t> ctrl_starts;
   std::vector<int32_t> ctrl_ends;
@@ -134,10 +136,10 @@ void BuildMacs3PosArrayPositions(std::vector<int32_t> starts,
     size_t i = 0, j = 0;
     while (i < n && j < n) {
       const int32_t v = starts[i] <= ends[j] ? starts[i++] : ends[j++];
-      ctrl_ends.push_back(v + half);
+      ctrl_ends.push_back(v + right);
     }
-    while (i < n) ctrl_ends.push_back(starts[i++] + half);
-    while (j < n) ctrl_ends.push_back(ends[j++] + half);
+    while (i < n) ctrl_ends.push_back(starts[i++] + right);
+    while (j < n) ctrl_ends.push_back(ends[j++] + right);
   }
 
   std::vector<int32_t> ctrl_pos;

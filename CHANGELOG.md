@@ -1,5 +1,66 @@
 # Changelog
 
+## 1.2.0 (2026-12-01)
+
+See the [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md) for what changes
+in existing output and how to keep the earlier output.
+
+Defaults that change output:
+
+- `--call-summits` follows the subpeak rules of MACS3 3.1.0, with one error
+  corrected. Through 1.1.4 it followed 3.0.3, whose subpeak code has five errors
+  that 3.0.5 corrected. 3.0.5 and later lose summits whose smoothed slope is
+  exactly 0, and rounding errors decide which; RapidMACS keeps them and computes
+  the slope exactly. `--macs3-legacy-summits` gives the subpeaks of 3.1.0 as
+  released, `--macs2` those of MACS2 2.2.9.1 and MACS3 through 3.0.4. Intervals
+  do not change. See [docs/methodology.md](docs/methodology.md), section 8.1.
+- Fragment files without a control get the summits of MACS3 3.0.5 and later.
+  Through 1.1.4 they got those of 3.0.4 and earlier, which
+  `--macs3-frag-summit-parity` selects. The paper's fragment-file results need
+  that option, and the scripts in `paper/scripts` pass it. The library default,
+  `byte_parity_summits = true`, is unchanged.
+- Single-end calls, including the Signac profile, drop regions with a fold
+  enrichment below 1, as MACS does, which shows with a loose `-p`. The Signac
+  profile's default output (`-q 0.05`) on the paper's input is unchanged.
+
+Corrections:
+
+- FRAG with a control: each control window is exactly as wide as asked, the
+  fragment length is the mean over the rows whatever their counts, and a peak is
+  divided wherever one window's scaled value changes, as in MACS3 3.1.0.
+- Without a control, an odd `--llocal` gives each input format the window MACS3
+  gives it: one base less for BAMPE and BEDPE, the width asked for FRAG. The
+  default, 10000, is unchanged. See [docs/methodology.md](docs/methodology.md),
+  section 5.3.
+- `--no-macs3-frag-summit-parity` gave BAMPE and BEDPE summits that no MACS3
+  version has. It now has no effect there, and neither has
+  `--macs3-frag-summit-parity`; RapidMACS says so.
+- `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap` apply to single-end input,
+  where they were accepted and ignored. Values that are not whole numbers are
+  refused.
+- A fragment file that does not stream (bedGraph outputs, library callers) gives
+  the same 3.0.5+ summits as one that does.
+
+New:
+
+- BEDPE, and FRAG with a control, stream when only the peak files are asked
+  for. Coordinate-sorted input is not sorted. Unsorted input falls back to
+  collecting and sorting, with a message. Several BEDPE files per role are
+  pooled with one duplicate cap. Malformed BEDPE lines are skipped, counted and
+  shown on stderr.
+- Single-end BED and BAM stream: tags are counted by strand and 5' end, capped
+  when the input has passed them, and turned into window curves in coordinate
+  order. `-t FILE -f BED` and `-f BAM` reach this path, `-c FILE` adds a matched
+  control, and `--slocal` sets its small window.
+- `-g` and `--peak-caller-threads` apply to single-end calls. On the older path
+  (the Signac profile, fragment projection and the single-end bedGraphs), where
+  they have no effect, RapidMACS says so.
+- `--macs2`: the output of MACS2 2.2.9.1, that is its subpeaks and its sizes for
+  `-g hs`, `mm`, `ce` and `dm`. RapidMACS reports the genome size it used.
+- `--min-length` and `--max-gap`, MACS's names, for every input format.
+- `--macs3-legacy-summits`.
+- New tests: `make test-single-end`, `test-text-fragments`, `test-macs2`.
+
 ## 1.1.4 (2026-12-01)
 
 Documents and scripts only. The program and the library are those of 1.1.3.

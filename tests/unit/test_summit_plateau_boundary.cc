@@ -9,11 +9,13 @@
 // files are the output of MACS3 3.1.0:
 //   macs3 callpeak -f FRAG -t summit_plateau_boundary.fragments.tsv \
 //     -g 1185001 -p 1e-5 --min-length 200 --max-gap 30 -n t
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include <unistd.h>
 
@@ -77,10 +79,39 @@ int main() {
             "narrowPeak differs from MACS3 3.1.0 at " + std::to_string(threads) + " thread(s)");
     Require(Read(sm) == expected_sm,
             "summits differ from MACS3 3.1.0 at " + std::to_string(threads) + " thread(s)");
+    // The entry points that keep tracks divide a peak the same way.
+    for (int entry = 0; entry < 2; ++entry) {
+      auto again = macs3::OpenFileFragmentIterator(input, threads);
+      Require(again && again->Error().empty(), "open fixture");
+      bool ok;
+      if (entry == 0) {
+        ok = RunMacs3FragPeakPipelineFromIterator(*again, params, Macs3FragPeakPipelinePaths{}, np,
+                                                  sm, "", "", &work_dir, &error);
+      } else {
+        std::vector<ChromFragments> fragments;
+        macs3::FragmentRecord rec;
+        while (again->Next(&rec)) {
+          while (fragments.size() <= size_t(rec.chrom_id)) fragments.push_back(ChromFragments());
+          auto& chrom = fragments[rec.chrom_id];
+          chrom.name = again->ChromNames()[rec.chrom_id];
+          Fragment f;
+          f.start = rec.start;
+          f.end = rec.end;
+          f.count = rec.count;
+          chrom.frags.push_back(f);
+          chrom.max_end = std::max(chrom.max_end, rec.end);
+        }
+        ok = RunMacs3FragPeakPipelineFromFragments(&fragments, params, Macs3FragPeakPipelinePaths{},
+                                                   np, sm, "", "", &work_dir, &error);
+      }
+      Require(ok, "pipeline failed: " + error);
+      Require(Read(np) == expected_np && Read(sm) == expected_sm,
+              "entry point " + std::to_string(entry) + " differs from MACS3 3.1.0");
+    }
   }
   std::remove(np.c_str());
   std::remove(sm.c_str());
   rmdir(work.c_str());
-  std::printf("PASS test_summit_plateau_boundary (120 peaks equal to MACS3 3.1.0, 1 and 2 threads)\n");
+  std::printf("PASS test_summit_plateau_boundary (120 peaks equal to MACS3 3.1.0, 1 and 2 threads, three entry points)\n");
   return 0;
 }

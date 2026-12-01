@@ -573,7 +573,7 @@ bool RunMacs3FragPpoisNarrowPeaksFromTracks(
     const std::string& name_prefix, bool cutoff_is_qvalue,
     bool macs3_float_qvalue_math,
     const std::vector<std::vector<int32_t>>* pos_array_positions,
-    bool call_summits, double fold_enrichment_cutoff) {
+    int subpeaks, double fold_enrichment_cutoff) {
   if ((path_narrowpeak.empty() && path_summits_bed.empty()) || min_length < 1 ||
       max_gap < 0 || chrom_names.size() != ppois_tracks.size() ||
       chrom_names.size() != treat_tracks.size() ||
@@ -603,7 +603,7 @@ bool RunMacs3FragPpoisNarrowPeaksFromTracks(
             cutoff, min_length, max_gap, pseudocount, &w, pap,
             macs3_float_qvalue_math,
             cutoff_is_qvalue ? &pqtable : nullptr,
-            call_summits)) {
+            subpeaks)) {
       return false;
     }
   }
@@ -662,8 +662,11 @@ int SmoothedDerivativeSign(double x) {
   return (rounded > 0.0) - (rounded < 0.0);
 }
 
+// rounded_weights: MACS's maxima as released. Otherwise the slope is computed
+// with integer weights, so that a slope of 0 is 0, and the signs + 0 - give one
+// maximum instead of two at neighbouring positions.
 std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
-                                       int32_t window_size) {
+                                       int32_t window_size, bool rounded_weights) {
   std::vector<int32_t> maxima;
   if (signal.empty() || window_size < 1) return maxima;
   window_size = (window_size / 2) * 2 + 1;
@@ -698,47 +701,57 @@ std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
   std::vector<int8_t> signs(output_n, 0);
   for (size_t i = 0; i < output_n; ++i) {
     double derivative = 0.0;
-    for (int32_t k = -half; k <= half; ++k) {
-      derivative +=
-          (static_cast<double>(k) / denom) *
-          static_cast<double>(padded[i + static_cast<size_t>(k + half)]);
+    if (rounded_weights) {
+      for (int32_t k = -half; k <= half; ++k) {
+        derivative +=
+            (static_cast<double>(k) / denom) *
+            static_cast<double>(padded[i + static_cast<size_t>(k + half)]);
+      }
+    } else {
+      // k times a float is exact in a double, and so is the sum over a pileup.
+      for (int32_t k = -half; k <= half; ++k) {
+        derivative += static_cast<double>(k) *
+                      static_cast<double>(padded[i + static_cast<size_t>(k + half)]);
+      }
+      derivative /= denom;
     }
     signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(derivative));
   }
   for (size_t i = 0; i + 1 < signs.size(); ++i) {
-    if (static_cast<int>(signs[i + 1]) - static_cast<int>(signs[i]) <= -1) {
-      maxima.push_back(static_cast<int32_t>(i));
-    }
+    if (static_cast<int>(signs[i + 1]) - static_cast<int>(signs[i]) > -1) continue;
+    if (!rounded_weights && i > 0 && signs[i - 1] > 0 && signs[i] == 0) continue;
+    maxima.push_back(static_cast<int32_t>(i));
   }
   return maxima;
 }
 
 bool Macs3SignalPeakIsValid(const std::vector<float>& signal,
-                            int32_t maximum) {
-  // NumPy accepts maximum == len(signal) here; hard_clip's right scan is
-  // simply empty. This occurs for adjacent maxima in the first subregion.
+                            int32_t maximum, bool macs2) {
+  // maximum == len(signal) occurs for adjacent maxima in the first subregion;
+  // the region then lies to its left only.
   if (maximum < 0 || static_cast<size_t>(maximum) > signal.size()) {
     return false;
   }
-  // Match SignalProcessing.hard_clip. Its left-hand loop is empty for the
-  // positive range arguments used there, so only the first negative value to
-  // the right clips the signal.
-  size_t right = signal.size();
-  for (size_t i = static_cast<size_t>(maximum); i < signal.size(); ++i) {
-    if (signal[i] < 0.f) {
-      right = i;
-      break;
-    }
+  // SignalProcessing.hard_clip (3.1.0): the contiguous nonnegative region
+  // around the maximum. MACS2 and MACS3 through 3.0.4 do not clip to its left,
+  // and test the maximum itself.
+  size_t left = static_cast<size_t>(maximum), right = left + 1;
+  if (macs2) {
+    left = 0;
+    right = static_cast<size_t>(maximum);
   }
-  if (right < 50) return false;
-  std::vector<float> unique(signal.begin(), signal.begin() + right);
+  while (!macs2 && left > 0 && signal[left - 1] >= 0.f) --left;
+  while (right < signal.size() && signal[right] >= 0.f) ++right;
+  right = std::min(right, signal.size());
+  if (right - left < 50) return false;
+  std::vector<float> unique(signal.begin() + left, signal.begin() + right);
   std::sort(unique.begin(), unique.end());
   unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
   return unique.size() >= 6;
 }
 
 std::vector<int32_t> Macs3EnforcePeakyness(
-    const std::vector<float>& signal, const std::vector<int32_t>& maxima) {
+    const std::vector<float>& signal, const std::vector<int32_t>& maxima, bool macs2) {
   if (maxima.size() <= 1) return maxima;
   std::vector<int32_t> minima;
   minima.reserve(maxima.size() - 1);
@@ -764,13 +777,15 @@ std::vector<int32_t> Macs3EnforcePeakyness(
     for (size_t i = begin; i < end; ++i) {
       adjusted.push_back(static_cast<float>(signal[i] - threshold));
     }
-    return Macs3SignalPeakIsValid(adjusted, maximum);
+    return Macs3SignalPeakIsValid(adjusted, maximum, macs2);
   };
 
   float threshold = signal[static_cast<size_t>(minima.front())];
   threshold = static_cast<float>(threshold + std::sqrt(threshold));
+  // 3.1.0 subtracts the threshold once here too; MACS2 and MACS3 through 3.0.4
+  // add the square root a second time.
   const float first_threshold =
-      static_cast<float>(threshold + std::sqrt(threshold));
+      macs2 ? static_cast<float>(threshold + std::sqrt(threshold)) : threshold;
   if (subtract_and_validate(0, static_cast<size_t>(minima.front()),
                             first_threshold, maxima.front())) {
     kept.push_back(maxima.front());
@@ -841,7 +856,7 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
     const std::vector<int32_t>* pos_array_positions,
     bool macs3_float_peak_scores,
     const std::map<double, double>* region_p_to_q,
-    bool call_summits,
+    int subpeaks,
     const Macs3PackedPositions* packed_positions, bool saved_summit_scores = false) {
   if (rows == nullptr || min_length < 1 || max_gap < 0 ||
       threshold_score.p.size() != threshold_score.v.size() ||
@@ -970,21 +985,20 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       append_row((chunk.start + chunk.end) / 2, chunk);
     };
 
-    if (!call_summits) {
+    if (!subpeaks) {
       append_single_summit();
       continue;
     }
 
-    // CallPeakUnit.__close_peak_with_subpeaks: render the treatment pileup
-    // base-by-base with 10-bp boundary padding, find smoothed derivative
-    // maxima, then apply MACS3's width/flatness peak-shape filter.
+    // CallPeakUnit.__close_peak_with_subpeaks (3.1.0): render the treatment
+    // pileup base by base with 10 bp of padding on each side, find smoothed
+    // derivative maxima, then apply MACS3's width/flatness peak-shape filter.
+    // MACS2 and MACS3 through 3.0.4 put 20 bp on the left and none on the
+    // right, take the first position after the peak for a part of it, and give
+    // a maximum in a gap below the cutoff to the first piece.
     const int64_t padded_end64 = static_cast<int64_t>(r.end) + 10;
-    int64_t padded_start64 = static_cast<int64_t>(r.start) - 10;
-    int32_t start_boundary = 10;
-    if (padded_start64 < 0) {
-      start_boundary = static_cast<int32_t>(10 + padded_start64);
-      padded_start64 = 0;
-    }
+    const int64_t padded_start64 = std::max<int64_t>(static_cast<int64_t>(r.start) - 10, 0);
+    const int32_t start_boundary = static_cast<int32_t>(r.start - padded_start64);
     const int64_t signal_size64 = padded_end64 - padded_start64;
     if (signal_size64 <= 0 ||
         static_cast<uint64_t>(signal_size64) >
@@ -993,12 +1007,12 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       continue;
     }
     std::vector<float> peakdata(static_cast<size_t>(signal_size64), 0.f);
-    std::vector<int32_t> peakindices(static_cast<size_t>(signal_size64), 0);
+    const bool macs2 = subpeaks == kMacs2Subpeaks;
+    const int32_t shift = macs2 ? start_boundary : 0;
+    std::vector<int32_t> peakindices(static_cast<size_t>(signal_size64), macs2 ? 0 : -1);
     for (size_t i = 0; i < chunks.size(); ++i) {
-      const int64_t m64 = static_cast<int64_t>(chunks[i].start) -
-                          padded_start64 + start_boundary;
-      const int64_t n64 = static_cast<int64_t>(chunks[i].end) -
-                          padded_start64 + start_boundary;
+      const int64_t m64 = static_cast<int64_t>(chunks[i].start) - padded_start64 + shift;
+      const int64_t n64 = static_cast<int64_t>(chunks[i].end) - padded_start64 + shift;
       const size_t m = static_cast<size_t>(std::max<int64_t>(0, m64));
       const size_t n = static_cast<size_t>(
           std::min<int64_t>(signal_size64, std::max<int64_t>(m64, n64)));
@@ -1008,29 +1022,32 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       }
     }
     std::vector<int32_t> summit_offsets =
-        Macs3SignalMaxima(peakdata, min_length);
+        Macs3SignalMaxima(peakdata, min_length, subpeaks != kMacs3Subpeaks);
     if (!summit_offsets.empty()) {
       const int32_t peak_length = r.end - r.start;
       const auto lo = std::lower_bound(summit_offsets.begin(),
                                        summit_offsets.end(), start_boundary);
-      const auto hi = std::upper_bound(
+      const auto hi = std::lower_bound(
           summit_offsets.begin(), summit_offsets.end(),
-          static_cast<int32_t>(peak_length + start_boundary));
+          static_cast<int32_t>(peak_length + start_boundary + (macs2 ? 1 : 0)));
       summit_offsets = std::vector<int32_t>(lo, hi);
-      summit_offsets = Macs3EnforcePeakyness(peakdata, summit_offsets);
+      summit_offsets = Macs3EnforcePeakyness(peakdata, summit_offsets, macs2);
     }
+    // Smoothing can put a maximum into a gap below the cutoff. It has no piece.
+    summit_offsets.erase(
+        std::remove_if(summit_offsets.begin(), summit_offsets.end(), [&](int32_t offset) {
+          return offset < 0 || static_cast<size_t>(offset) >= peakindices.size() ||
+                 peakindices[static_cast<size_t>(offset)] < 0;
+        }),
+        summit_offsets.end());
     if (summit_offsets.empty()) {
       append_single_summit();
       continue;
     }
     for (int32_t offset : summit_offsets) {
-      if (offset < 0 || static_cast<size_t>(offset) >= peakindices.size()) {
-        continue;
-      }
       const size_t chunk_index =
           static_cast<size_t>(peakindices[static_cast<size_t>(offset)]);
-      if (chunk_index >= chunks.size()) continue;
-      const int64_t summit64 = padded_start64 + offset - start_boundary;
+      const int64_t summit64 = padded_start64 + offset - shift;
       if (summit64 < std::numeric_limits<int32_t>::min() ||
           summit64 > std::numeric_limits<int32_t>::max()) {
         continue;
@@ -1049,22 +1066,22 @@ bool CollectMacs3FragNarrowPeakRowsFromTracks(
     const std::vector<int32_t>* pos_array_positions,
     bool macs3_float_peak_scores,
     const std::map<double, double>* region_p_to_q,
-    bool call_summits,
+    int subpeaks,
     const Macs3PackedPositions* packed_positions) {
   return CollectMacs3FragNarrowPeakRowsImpl(
       chrom_name, ppois, ppois, treat, lambda, cutoff, min_length, max_gap,
       pseudocount, rows, pos_array_positions, macs3_float_peak_scores,
-      region_p_to_q, call_summits, packed_positions);
+      region_p_to_q, subpeaks, packed_positions);
 }
 
 bool CollectMacs3FragNarrowPeakRowsFromSavedScores(
     const std::string& chrom_name, const Macs3BdgTrack& ppois,
     const Macs3BdgTrack& treat, const Macs3BdgTrack& lambda, float cutoff,
     int32_t min_length, int32_t max_gap, std::vector<Macs3FragNarrowPeakRow>* rows,
-    const std::vector<int32_t>* pos_array_positions, bool call_summits) {
+    const std::vector<int32_t>* pos_array_positions, int subpeaks) {
   return CollectMacs3FragNarrowPeakRowsImpl(
       chrom_name, ppois, ppois, treat, lambda, cutoff, min_length, max_gap, 0.,
-      rows, pos_array_positions, true, nullptr, call_summits, nullptr, true);
+      rows, pos_array_positions, true, nullptr, subpeaks, nullptr, true);
 }
 
 bool CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
@@ -1075,11 +1092,11 @@ bool CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
     std::vector<Macs3FragNarrowPeakRow>* rows,
     const std::vector<int32_t>* pos_array_positions,
     bool macs3_float_peak_scores,
-    bool call_summits) {
+    int subpeaks) {
   return CollectMacs3FragNarrowPeakRowsImpl(
       chrom_name, threshold_score, ppois, treat, lambda, cutoff, min_length,
       max_gap, pseudocount, rows, pos_array_positions,
-      macs3_float_peak_scores, /*region_p_to_q=*/nullptr, call_summits,
+      macs3_float_peak_scores, /*region_p_to_q=*/nullptr, subpeaks,
       /*packed_positions=*/nullptr);
 }
 

@@ -59,7 +59,7 @@ cut -f1-3 "${ROOT}/tests/fixtures/summit_plateau_boundary.fragments.tsv" > "${WO
 for spec in "BAMPE ${T}" "BEDPE ${WORK}/t.bedpe" "FRAG ${ROOT}/tests/fixtures/summit_plateau_boundary.fragments.tsv"; do
   read -r format input <<<"${spec}"
   call plain -f "${format}" -t "${input}"
-  for width in 500 3000; do  # 500 is below the small window, which is not used without a control
+  for width in 500 3000 3001; do  # 500 is below the small window, which is not used without a control
     call short -f "${format}" -t "${input}" --llocal "${width}" || fail "${format} --llocal ${width}: exit $?"
     call long -f "${format}" -t "${input}" --frag-lambda-llocal "${width}" || fail "${format} --frag-lambda-llocal ${width}"
     same "${WORK}/short" "${WORK}/long" || fail "${format}: --llocal and --frag-lambda-llocal ${width} differ"
@@ -85,16 +85,13 @@ refuse "must not be wider" -f BAMPE -t "${T}" -c "${C}" --slocal 5000 --llocal 3
 refuse "bp) exceeds --slocal 100" -f BAMPE -t "${T}" -c "${C}" --slocal 100
 refuse "bp) exceeds --llocal 150" -f BAMPE -t "${T}" -c "${C}" --slocal 0 --llocal 150
 refuse "llocal 0 needs a control" -f BAMPE -t "${T}" --llocal 0
-refuse "single-end input does not take one" --macs-bed-input "${ROOT}/tests/fixtures/singleton_strands.bed" \
-  --macs-input-format BED --nomodel --slocal 300
 says() {  # pattern arguments...
   local pattern=$1; shift
   call said "$@" || fail "$*: exit $?"
   grep -q -- "${pattern}" "${WORK}/said/log" || fail "$* does not say '${pattern}'"
 }
 says "no effect without a control" -f BAMPE -t "${T}" --slocal 300
+says "no effect without a control" --macs-bed-input "${ROOT}/tests/fixtures/singleton_strands.bed" \
+  --macs-input-format BED --nomodel --extsize 200 --slocal 300 --outdir "${WORK}/se"
 says "no effect with --nolambda" -f BAMPE -t "${T}" --llocal 5000 --nolambda
-says "an odd --llocal without a control" -f BAMPE -t "${T}" --llocal 10001
-call even -f BAMPE -t "${T}" --llocal 10002
-! grep -q "an odd --llocal" "${WORK}/even/log" || fail "an even --llocal is reported as odd"
 echo "PASS: what RapidMACS cannot use, it refuses or reports"

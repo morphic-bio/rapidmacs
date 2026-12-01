@@ -154,3 +154,70 @@ values, and FRAG warn-and-override behavior. The focused compatibility unit
 test verifies that `--nolambda` allocates no local-window events, constructs
 the exact global background/position array, selects MACS3's smoothed summit
 instead of the old plateau midpoint, and writes grouped subpeak names.
+
+## Phase 5: subpeaks follow MACS3 3.1.0 (2026-11-30)
+
+`--call-summits` was changed to the subpeak rules of MACS3 3.1.0, so ArchR and
+pycisTopic, whose commands use it, are compared with 3.1.0 from here on. The
+Phase 4 result holds for RapidMACS 1.0 to 1.1.4 against 3.0.3. Same input and
+commands as Phase 4; MACS3 was run again.
+
+| Tool | Version | Rows | narrowPeak MD5 | summits MD5 |
+|---|---|---:|---|---|
+| ArchR | MACS3 3.1.0 | 12,900 | `6650b1495e088027f5a4679157e0e951` | `b68b989ed8e0550d294a95542e41eb5e` |
+| ArchR | RapidMACS 1.2.0 with `--macs3-legacy-summits` | 12,900 | `6650b1495e088027f5a4679157e0e951` | `b68b989ed8e0550d294a95542e41eb5e` |
+| pycisTopic | MACS3 3.1.0 | 9,164 | `258337885c83c5bfd8b762a0638e71a7` | `96d4b6bfcc5538cc9934d3a1e58beeb7` |
+| pycisTopic | RapidMACS 1.2.0 with `--macs3-legacy-summits` | 9,164 | `258337885c83c5bfd8b762a0638e71a7` | `96d4b6bfcc5538cc9934d3a1e58beeb7` |
+
+By default `--call-summits` corrects an error of 3.0.5 to 3.1.0
+(`docs/methodology.md`, section 8.1). The row counts stay; 178 rows of
+ArchR and 205 of pycisTopic have another summit. MACS3 `main` with the same
+change (`paper/macs3-1479c3c-summit-slope.patch`) writes the same files:
+
+| Tool | Version | Rows | narrowPeak MD5 | summits MD5 |
+|---|---|---:|---|---|
+| ArchR | RapidMACS 1.2.0 by default, and MACS3 1479c3c with the patch | 12,900 | `f49b6612f8c1d2203cdbe83de93e62f7` | `4249cec20385f5d1828560a758337903` |
+| pycisTopic | RapidMACS 1.2.0 by default, and MACS3 1479c3c with the patch | 9,164 | `9556eaffc3ff7c52bcb73d97315bc030` | `279426940b200425f44a4d97f97a6baa` |
+
+On a larger input (chr1 to chr3 of a PBMC multiome sample, 11.9 million
+fragments) the same commands with `--macs3-legacy-summits` give 598,709 rows against 598,682 for ArchR, with
+598,655 equal, and 352,692 against 352,691 for pycisTopic, with 352,678 equal.
+All intervals are equal. The remainder is the rounding described in
+`docs/methodology.md`, section 8.1. Before this change RapidMACS 1.1.3 and
+MACS3 3.0.3 had 668,214 of 668,263 and 401,663 of 401,699 rows equal on that
+input, for the same reason. By default 1.2.0 equals MACS3 1479c3c with the patch in
+all 598,787 and 352,796 rows.
+
+### Which MACS these tools run
+
+Checked on 2026-11-30 in the sources of each tool.
+
+| Tool | Default | MACS3 |
+|---|---|---|
+| SCENIC+ (`requirements.in`, `main` 840dab8) | pins `MACS2==2.2.9.1`; its containers install MACS2 | through pycisTopic |
+| pycisTopic (`pyproject.toml`, `main` 787ce42) | depends on `macs2`, no version | an option: `macs_path` takes any executable |
+| ArchR (`master` 6feec35, `dev`, 1.0.3) | looks for `macs2` | an option: `pathToMacs2` takes any executable that has `--shift` |
+| Signac 1.17.1 (`master` 12d1ff8) | looks for `macs2` | an option: `macs2.path` takes any executable; a user reports 3.0.3 in issue 1085 (2025-04-02). The v2 branch, announced on 2026-03-24, uses `macs3` |
+
+None of them names a MACS3 version. MACS3 3.0.3 was released on 2025-02-20,
+3.0.4 on 2026-02-24, 3.0.5 on 2026-09-25 and 3.1.0 on 2026-10-21.
+
+The three commands on the same input, with each version:
+
+| | MACS2 2.2.9.1 | 3.0.3 | 3.0.4 | 3.0.5 | 3.1.0 | RapidMACS 1.1.3 | RapidMACS 1.2.0, `--macs3-legacy-summits` |
+|---|---|---|---|---|---|---|---|
+| ArchR | A | A | A | B | B | A | B |
+| pycisTopic (`-g 2913022398`) | A | A | A | B | B | A | B |
+| Signac | A | A | A | A | A | A | A |
+
+The same letter in a row means byte-identical narrowPeak files apart from the
+peak names. A and B have 12,923 and 12,900 rows for ArchR, of which 10,082 are
+equal, and 9,181 and 9,164 for pycisTopic, of which 5,538 are equal.
+
+RapidMACS was developed against MACS3 3.0.3. Moving to 3.0.4 would have changed
+nothing for these workflows: 3.0.3, 3.0.4 and the MACS2 2.2.9.1 that SCENIC+
+pins write the same files. The subpeaks changed in 3.0.5.
+
+With `--macs2`, RapidMACS 1.2.0 writes the files marked A for ArchR and
+pycisTopic, with `--macs3-legacy-summits` those marked B. By default it writes
+those of 3.1.0 with the correction above.
