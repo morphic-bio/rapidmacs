@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DATA_ROOT="${DATA_ROOT:-${REPO_ROOT}/.macs3-reference}"
 ATAC_TREATMENT="${ATAC_TREATMENT:-${DATA_DIR:-${REPO_ROOT}/data}/pbmc_unsorted_3k/fragments.tsv.gz}"
 CHIP_TREATMENT="${CHIP_TREATMENT:-${DATA_ROOT}/chipseq/ENCSR634OAQ_ENCSR409FGC/ENCFF686KKV.bam}"

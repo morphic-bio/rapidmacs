@@ -8,6 +8,11 @@
   files. The documents now give the checksums of their own command, and the
   script uses the published name. Wrong since 1.0.0 (script, walkthrough) and
   1.0.2 (README).
+- Six scripts in `paper/scripts` took `paper/` for the repository, so they did
+  not find `bin/rapidmacs`, and the MACS3 reference was built in a directory
+  other than the one the README names. `setup_macs3_reference.sh` looked for
+  its patch in the wrong directory, and the documents passed it `VARIANT` as an
+  argument, which it ignores. Wrong since 1.0.0.
 
 ## 1.1.3 (2026-11-30)
 

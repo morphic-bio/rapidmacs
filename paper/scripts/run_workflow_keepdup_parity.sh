@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DATA_ROOT="${DATA_ROOT:-${DATA_DIR:-${REPO_ROOT}/data}}"
 MACS3="${MACS3:-${REPO_ROOT}/.macs3-reference/macs3-3.0.3-venv/bin/macs3}"
 RAPIDMACS="${RAPIDMACS:-${REPO_ROOT}/bin/rapidmacs}"

@@ -277,7 +277,7 @@ summits MD5 sums:
 
 ```sh
 make -j
-paper/scripts/setup_macs3_reference.sh VARIANT=released
+VARIANT=released paper/scripts/setup_macs3_reference.sh
 MACS3=.macs3-reference/macs3-3.0.3-venv/bin/macs3 \
   paper/scripts/run_10x_pbmc_example.sh
 ```

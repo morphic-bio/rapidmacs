@@ -111,7 +111,7 @@ The claim is that the files are the same bytes, so check it directly rather
 than taking our word for it.
 
 ```sh
-paper/scripts/setup_macs3_reference.sh VARIANT=released
+VARIANT=released paper/scripts/setup_macs3_reference.sh
 MACS3=.macs3-reference/macs3-3.0.3-venv/bin/macs3
 
 # same input, both callers

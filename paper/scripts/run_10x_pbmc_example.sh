@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK_DIR="${WORK_DIR:-$(pwd)/10x_pbmc_example}"
 MACS3="${MACS3:-macs3}"
 THREADS="${THREADS:-1 4 24}"

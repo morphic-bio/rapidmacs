@@ -25,7 +25,7 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DATA_ROOT="${DATA_ROOT:-${REPO_ROOT}/.macs3-reference}"
 VARIANT="${VARIANT:-both}"
 SOURCE_ROOT="${DATA_ROOT}/macs3-reference-src"
@@ -59,7 +59,7 @@ build() {
   if [[ "${variant}" == no-control-dump ]]; then
     grep -q 'tmp_b_c.txt' "${track}" \
       || { echo "ERROR: sdist no longer contains the tmp_b_c.txt write" >&2; exit 1; }
-    patch -d "${src}" -p1 <"${REPO_ROOT}/paper/scripts/macs3-3.0.3-no-control-dump.patch"
+    patch -d "${src}" -p1 <"${REPO_ROOT}/paper/macs3-3.0.3-no-control-dump.patch"
     if grep -q 'tmp_b_c.txt' "${track}"; then
       echo "ERROR: patch did not remove the write" >&2; exit 1
     fi
