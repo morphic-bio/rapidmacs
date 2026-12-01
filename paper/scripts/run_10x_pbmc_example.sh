@@ -41,6 +41,8 @@ SOURCE_BYTES=537308082
 
 # Published result for this configuration (Table 1, row 1; Supplementary S1).
 EXPECTED_PEAKS=50003
+# The published checksums cover the peak names, so the name is part of them.
+NAME=atac_treatment_only
 EXPECTED_NARROWPEAK_MD5=2c0de7c506514b0afef1e4339c386c9f
 EXPECTED_SUMMITS_MD5=c3805d1d3744ed78e3d589a523ad0b09
 
@@ -111,11 +113,11 @@ run_macs3() {
   rm -rf "${dir}"; mkdir -p "${dir}/out"
   echo "[macs3 ${repeat}] this takes about 12 minutes on the reference host"
   /usr/bin/time -f '%e\t%M' -o "${dir}/time.tsv" \
-    "${MACS3}" callpeak -t "${FRAGMENTS}" -f FRAG -g hs -n atac \
+    "${MACS3}" callpeak -t "${FRAGMENTS}" -f FRAG -g hs -n "${NAME}" \
       --outdir "${dir}/out" -p 1e-5 --min-length 200 --max-gap 30 \
       >"${dir}/stdout" 2>"${dir}/stderr"
   record MACS3 1 "${repeat}" "${dir}" \
-    "${dir}/out/atac_peaks.narrowPeak" "${dir}/out/atac_summits.bed"
+    "${dir}/out/${NAME}_peaks.narrowPeak" "${dir}/out/${NAME}_summits.bed"
 }
 
 run_rapidmacs() {
@@ -123,7 +125,7 @@ run_rapidmacs() {
   rm -rf "${dir}"; mkdir -p "${dir}"
   echo "[rapidmacs T=${threads} ${repeat}]"
   /usr/bin/time -f '%e\t%M' -o "${dir}/time.tsv" \
-    "${RAPIDMACS}" --preset shiftTAG -f FRAG -t "${FRAGMENTS}" -g hs -n atac \
+    "${RAPIDMACS}" --preset shiftTAG -f FRAG -t "${FRAGMENTS}" -g hs -n "${NAME}" \
       --peak-caller-threads "${threads}" -p 1e-5 \
       --bdgpeakcall-min-len 200 --bdgpeakcall-max-gap 30 \
       --macs3-frag-narrowpeak "${dir}/atac.narrowPeak" \

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The README, the walkthrough and `paper/scripts/run_10x_pbmc_example.sh` gave,
+  for `-n atac`, the checksums of `-n atac_treatment_only`, so the script stopped
+  with an error although the peaks were right. The peak names are part of the
+  files. The documents now give the checksums of their own command, and the
+  script uses the published name. Wrong since 1.0.0 (script, walkthrough) and
+  1.0.2 (README).
+
 ## 1.1.3 (2026-11-30)
 
 - `-g` and `--frag-lambda-effective-genome` read numbers such as `2.7e9`.

@@ -211,9 +211,13 @@ input:
 $ wc -l < atac.narrowPeak
 50003
 $ md5sum atac.narrowPeak atac.summits.bed
-2c0de7c506514b0afef1e4339c386c9f  atac.narrowPeak
-c3805d1d3744ed78e3d589a523ad0b09  atac.summits.bed
+2077210f5a17e3b3468322f24d58c4d9  atac.narrowPeak
+985476e20997e9ed930ed55d9f0a3f1a  atac.summits.bed
 ```
+
+The checksums cover the whole file, peak names included, so they hold for `-n
+atac`. The paper's checksums of this dataset (`2c0de7c5…` and `c3805d1d…`) are
+those of `-n atac_treatment_only`; every other column is the same.
 
 Runtime is about 20 s at 8 threads on the reference host. If the checksums
 differ, please open an issue rather than working around it.

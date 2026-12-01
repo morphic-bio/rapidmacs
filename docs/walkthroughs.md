@@ -36,13 +36,14 @@ You should get **50,003 peaks**:
 $ wc -l < atac.narrowPeak
 50003
 $ md5sum atac.narrowPeak atac.summits.bed
-2c0de7c506514b0afef1e4339c386c9f  atac.narrowPeak
-c3805d1d3744ed78e3d589a523ad0b09  atac.summits.bed
+2077210f5a17e3b3468322f24d58c4d9  atac.narrowPeak
+985476e20997e9ed930ed55d9f0a3f1a  atac.summits.bed
 ```
 
-Those are the same MD5 sums MACS3 v3.0.3 produces from the same input, and the
-same ones the paper reports. If yours differ, something is wrong — say so in an
-issue rather than working around it.
+Those are the same MD5 sums MACS3 v3.0.3 produces from the same input. The paper
+reports `2c0de7c5…` and `c3805d1d…`, which are those of `-n atac_treatment_only`:
+the peak names are part of the files. If yours differ, something is wrong — say
+so in an issue rather than working around it.
 
 The equivalent MACS3 command, for reference:
 
