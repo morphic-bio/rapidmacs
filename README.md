@@ -341,6 +341,8 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
+- [v1.1.4 release notes](docs/RELEASE_NOTES_v1.1.4.md) — corrects the checksums of
+  the test dataset and the reproduction scripts.
 - [v1.1.3 release notes](docs/RELEASE_NOTES_v1.1.3.md) — genome sizes such as
   `-g 2.7e9`, which earlier versions misread, and `--llocal` for paired-end input.
 - [v1.1.2 release notes](docs/RELEASE_NOTES_v1.1.2.md) cover pooled BAM inputs

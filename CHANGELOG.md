@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.4 (2026-12-01)
+
+Documents and scripts only. The program and the library are those of 1.1.3.
 
 - The README, the walkthrough and `paper/scripts/run_10x_pbmc_example.sh` gave,
   for `-n atac`, the checksums of `-n atac_treatment_only`, so the script stopped
