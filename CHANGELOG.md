@@ -2,8 +2,8 @@
 
 ## 1.2.6 (2026-12-05)
 
-Tag v1.2.5 was pushed but never released: it has no GitHub release, binaries or
-container images, and its `-B` had the defects corrected below. 1.2.6 replaces
+Tag v1.2.5 was pushed but never released, and has been removed: it had no GitHub
+release, binaries or container images, and its `-B` had the defects corrected below. 1.2.6 replaces
 it. Without `-B`, peak and summit files are those of 1.2.0 and 1.2.5. See the
 [v1.2.6 release notes](docs/RELEASE_NOTES_v1.2.6.md).
 

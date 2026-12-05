@@ -4,8 +4,8 @@ This release corrects the `-B` bedGraph output added in v1.2.5 and reads several
 BAM files of one role, and the largest chromosomes, on more threads. Without
 `-B`, peak and summit files are those of v1.2.0.
 
-**v1.2.5 was not released.** Its tag was pushed, but it has no GitHub release,
-binaries or container images, and its `-B` had the defects listed below. Use
+**v1.2.5 was not released.** Its tag was pushed on 1 December and removed on
+5 December; it never had a GitHub release, binaries or container images, and its `-B` had the defects listed below. Use
 v1.2.6 instead. v1.2.0 remains the release before this one; for the defaults it
 changed, see the [v1.2.0 release notes](RELEASE_NOTES_v1.2.0.md).
 
