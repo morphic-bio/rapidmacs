@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.2.6 (2026-12-05)
+
+Tag v1.2.5 was pushed but never released: it has no GitHub release, binaries or
+container images, and its `-B` had the defects corrected below. 1.2.6 replaces
+it. Without `-B`, peak and summit files are those of 1.2.0 and 1.2.5. See the
+[v1.2.6 release notes](docs/RELEASE_NOTES_v1.2.6.md).
+
+Corrections to `-B` / `--bdg`, found by reviews of 1.2.5:
+
+- A call with `-B` stops before it opens any output when an output is also an
+  input, or when two outputs are the same file, by name, symbolic link or hard
+  link, and on a disk that ignores case, names that differ only in case. 1.2.5
+  overwrote the input, or mixed two outputs, and reported success.
+- The peak and summit files cannot be given one name.
+- The same holds in the library, and for redirected standard input.
+- Both tracks are written beside their destinations and renamed over them after
+  the peak files and the summary are written, together or not at all. In 1.2.5 a
+  failed call could leave an earlier track empty or replaced.
+- The library refuses `bedgraph_prefix` in calls that do not use the streaming
+  scorer. 1.2.5 ignored it there and reported success.
+- `--profile-stages` reports the lines and bytes of the two tracks.
+
+Several BAM files per role (`-t A B`, `-c C D`):
+
+- Indexed files are read in pieces within chromosomes, cut at the same genomic
+  positions in every file, as one indexed file is. Until now each reader took a
+  whole chromosome, so the largest chromosome, or a pile such as chrM read last,
+  set the time.
+- Files without an index are inflated and parsed in chunks of about 512 KiB on
+  the same worker threads. A chunk that cannot be joined to the one before is
+  read again from a known record start, so counts, order checks and errors are
+  those of the sequential reader. Pipes keep the sequential reader.
+- An unmapped mate placed at the first position of a reference no longer stops
+  an indexed read with "BAM index piece holds another reference" (seen with
+  htslib 1.13).
+
+Every input format, with many threads:
+
+- A chromosome with more than one thread's share of the depth changes is
+  compacted in pieces instead of on one thread.
+- Score counts are sorted, and q-value ranks computed, in parallel.
+
+Output is unchanged by these changes.
+
+Testing: `make test` runs on macOS with the tools and bash 3.2 that macOS has,
+and CI runs it there.
+
 ## 1.2.5 (2026-12-01)
 
 A minor addition. No existing output changes and no benchmark needs repeating.

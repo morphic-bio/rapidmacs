@@ -9,6 +9,7 @@
 # smoke guards that production path against output regressions.
 
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURE_FRAGS="${FIXTURE_FRAGS:-${DATA_DIR:-${REPO_ROOT}/data}/pbmc_unsorted_3k_100k/fragments.tsv}"
@@ -37,7 +38,7 @@ WORK="$(mktemp -d /tmp/rapidmacs_macs3_frag_smoke.XXXXXX)"
 trap 'rm -rf "${WORK}"' EXIT
 
 echo "[smoke:macs3-frag] running rapidmacs --macs3-frag-* on 100K fixture ..."
-/usr/bin/time -v -o "${WORK}/time.log" "${CLI}" \
+timed "${WORK}/time.log" "${CLI}" \
   -i "${FIXTURE_FRAGS}" \
   -n atac_full \
   --macs3-frag-narrowpeak "${WORK}/macs3_frag.narrowPeak" \

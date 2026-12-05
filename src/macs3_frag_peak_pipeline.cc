@@ -144,6 +144,7 @@ bool RunMacs3FragPeakPipelineFromFragments(
   if (by_chrom == nullptr || narrowpeak_out.empty() || summits_out.empty()) {
     return fail("narrowPeak and summits output paths are required");
   }
+  if (!params.bedgraph_prefix.empty()) return fail("bedgraph_prefix is written only by the streaming scorer; this call does not use it");
   if (params.min_length < 1 || params.max_gap < 0 || params.slocal_bp < 0 ||
       params.llocal_bp < 1 || params.slocal_bp > params.llocal_bp ||
       params.effective_genome_size < 1 || params.peak_caller_threads < 1 ||
@@ -639,6 +640,7 @@ bool RunMacs3FragPeakPipelineFromIterator(
   if (narrowpeak_out.empty() || summits_out.empty()) {
     return fail("narrowPeak and summits output paths are required");
   }
+  if (!params.bedgraph_prefix.empty()) return fail("bedgraph_prefix is written only by the streaming scorer; this call does not use it");
   Macs3FragWorkspaceParams workspace_params;
   workspace_params.frag_pileup_max_count = params.frag_pileup_max_count;
   workspace_params.macs3_uint8_counts = params.macs3_uint8_counts;
@@ -733,6 +735,11 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
   if (narrowpeak_out.empty() || summits_out.empty()) {
     return fail("narrowPeak and summits output paths are required");
   }
+  const bool shared_scorer = keep_intermediates_dir.empty() && user_paths.treat_bdg.empty() &&
+                             user_paths.lambda_bdg.empty() && user_paths.ppois_bdg.empty() &&
+                             params.macs3_float_score_math;
+  if (!shared_scorer && !params.bedgraph_prefix.empty())
+    return fail("bedgraph_prefix is written only by the streaming scorer; this call does not use it");
   BamStreamTracks tracks;
   std::string err;
   const auto start = StageProfileCollector::Now();
@@ -741,9 +748,7 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
     stage_profile->Record("stream_fragment_runs", start, StageProfileCollector::Now(),
                           tracks.stats.records_read, tracks.chroms.size(), 0,
                           "weighted_integer_runs");
-  if (keep_intermediates_dir.empty() && user_paths.treat_bdg.empty() &&
-      user_paths.lambda_bdg.empty() && user_paths.ppois_bdg.empty() &&
-      params.macs3_float_score_math) {
+  if (shared_scorer) {
     if (work_dir_used) work_dir_used->clear();
     if (!CallBamStreamPeaks(&tracks, nullptr, params, narrowpeak_out, summits_out, stage_profile,
                             &err))
@@ -791,6 +796,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
   if (workspace == nullptr) {
     return fail("MACS3 FRAG workspace is null");
   }
+  if (!params.bedgraph_prefix.empty()) return fail("bedgraph_prefix is written only by the streaming scorer; this call does not use it");
   if (narrowpeak_out.empty() || summits_out.empty()) {
     return fail("narrowPeak and summits output paths are required");
   }

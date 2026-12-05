@@ -1,6 +1,7 @@
 #ifndef RAPIDMACS_MACS3_BED_CALLPEAK_H_
 #define RAPIDMACS_MACS3_BED_CALLPEAK_H_
 
+#include <functional>
 #include <cstdint>
 #include <string>
 
@@ -9,6 +10,8 @@
 
 namespace chromap {
 namespace peaks {
+
+struct Macs3BedCallPeakStats;
 
 struct Macs3BedCallPeakParams {
   Macs3FragThresholdMode threshold_mode = Macs3FragThresholdMode::kQValue;
@@ -43,6 +46,8 @@ struct Macs3BedCallPeakParams {
   std::string ppois_bdg;
   // Optional path prefix for the shared scorer's treatment and control bedGraphs.
   std::string bedgraph_prefix;
+  // As Macs3FragPeakPipelineParams::before_bedgraphs, with the statistics complete.
+  std::function<bool(const Macs3BedCallPeakStats& stats, std::string* error)> before_bedgraphs;
 };
 
 struct Macs3BedCallPeakStats {
@@ -83,7 +88,8 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
 enum class Macs3BedStreamStatus { ok, unsorted, error };
 
 // Single-end BED through the v1.1 streaming engine: no sort of sorted input
-// and no per-read array. `control` may be empty. Returns `unsorted` before writing anything when an input is not
+// and no per-read array (SPEC_SINGLE_END.md, S1 and S2). `control` may be
+// empty. Returns `unsorted` before writing anything when an input is not
 // coordinate-sorted; the caller decides on the announced fallback.
 Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
                                                const std::string& control,

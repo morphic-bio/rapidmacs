@@ -24,11 +24,11 @@ for keep in 1 2 all; do
     candidate="${WORK}/${case_name}"
     mkdir -p "${candidate}"
     "${CLI}" --macs-bed-input "${INPUT}" --macs-input-format BED \
-      --effective-genome-size 10000 "${common[@]}" --outdir "${candidate}" \
+      --effective-genome-size 10000 ${common[@]+"${common[@]}"} --outdir "${candidate}" \
       >"${candidate}/run.log" 2>&1
     if [[ -n "${MACS3:-}" ]]; then
       reference="${WORK}/reference_${case_name}"
-      "${MACS3}" callpeak -t "${INPUT}" -f BED -g 10000 "${common[@]}" \
+      "${MACS3}" callpeak -t "${INPUT}" -f BED -g 10000 ${common[@]+"${common[@]}"} \
         --outdir "${reference}" >"${candidate}/reference.log" 2>&1
     fi
     for suffix in peaks.narrowPeak summits.bed; do

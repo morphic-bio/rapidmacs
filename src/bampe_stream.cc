@@ -1,4 +1,8 @@
 #include "rapidmacs/bampe_stream.h"
+#include "bam_control_tiles.h"
+#include "bam_merge_sources.h"
+#include "bam_pair_history.h"
+#include "bam_chunk_readers.h"
 #include "pooled_bam_input.h"
 #include "text_lines.h"
 #include <fcntl.h>
@@ -35,22 +39,53 @@ void BamDepthCurve::Append(int32_t pos, int64_t change) {
   last = pos;
   if (!change) return;
   const uint64_t gap = uint64_t(int64_t(pos) - encoded_pos);
-  const uint64_t magnitude_minus_one = change < 0 ? uint64_t(-(change + 1)) : uint64_t(change - 1);
-  const uint8_t tag = uint8_t((std::min<uint64_t>(gap, 15) << 4) |
-                              (std::min<uint64_t>(magnitude_minus_one, 7) << 1) |
-                              unsigned(change < 0));
-  bytes.Put(tag);
-  if (gap >= 15) bytes.Varint(gap - 15);
-  if (magnitude_minus_one >= 7) bytes.Varint(magnitude_minus_one - 7);
+  EncodeChange(gap, change, [&](uint8_t b) { bytes.Put(b); });
   encoded_pos = pos;
   ++changes;
 }
 BamDepthCurve::Cursor::Cursor(const BamDepthCurve& c)
     : reader_(c.bytes), left_(c.changes), pos_(c.first) {}
+BamDepthCurve::Cursor::Cursor(const BamDepthCurve& c, const Position& at)
+    : reader_(c.bytes, at.offset), left_(at.left), pos_(at.pos) {}
+
+BamDepthCurve::Position BamDepthCurve::Skip(int64_t through) const {
+  Position at = Start();
+  if (!changes) return at;
+  BamRunBytes::Reader reader(bytes);
+  size_t used = 0;
+  auto get = [&] {
+    ++used;
+    return reader.Get();
+  };
+  auto varint = [&] {
+    uint64_t value = 0;
+    for (unsigned shift = 0;; shift += 7) {
+      const uint8_t b = get();
+      value |= uint64_t(b & 127) << shift;
+      if (b < 128) return value;
+    }
+  };
+  // The decoding of Cursor::Next. Stop before the first change past `through`.
+  while (at.left) {
+    used = 0;
+    const unsigned tag = get();
+    uint64_t gap = tag >> 4;
+    if (gap == 15) gap += varint();
+    int64_t magnitude_minus_one = (tag >> 1) & 7;
+    if (magnitude_minus_one == 7) magnitude_minus_one += int64_t(varint());
+    const int64_t pos = at.pos + int64_t(gap);
+    if (pos > through) break;
+    at.pos = pos;
+    at.sum += tag & 1 ? -1 - magnitude_minus_one : 1 + magnitude_minus_one;
+    at.offset += used;
+    --at.left;
+  }
+  return at;
+}
 
 namespace {
 using Pair = std::pair<int32_t, int32_t>;
-constexpr int kWait = 4096, kSlots = 2 * kWait, kMask = kSlots - 1;
+constexpr int kWait = kBamPairWait, kSlots = kBamPairSlots, kMask = kSlots - 1;
 // The only pending window events are closes for opens still inside the window.
 // Both ends arrive in monotone order, including when clipped at a reference end.
 class LiveCurve {
@@ -135,8 +170,8 @@ class LiveCurve {
 
 class LiveConsumers {
  public:
-  LiveConsumers(const BamWindowParams& pr, BamChromRuns* chrom, bool side, bool threaded)
-      : threaded_(threaded) {
+  LiveConsumers(const BamWindowParams& pr, BamChromRuns* chrom, bool side, unsigned threads,
+                bool split_control = false) {
     auto* curves = side ? chrom->corrections : chrom->curves;
     const int32_t hi = chrom->reference_length > 0 ? chrom->reference_length : INT32_MAX;
     auto window = [&](int w, int right, int32_t low, int32_t high) {
@@ -165,21 +200,23 @@ class LiveConsumers {
       workers_[n_++].Binned(&curves[3], pr.bin_width, pr.extension);
     }
     for (size_t i = 0; i < n_; ++i) workers_[i].Limit(pr.piece_lo, pr.piece_hi);
-    if (threaded_) worker_ = std::thread([this] { Consume(); });
-  }
-  ~LiveConsumers() {
-    if (worker_.joinable()) {
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_ = true;
-      }
-      ready_.notify_one();
-      worker_.join();
+    if (split_control) {
+      tiles_.reset(new BamControlTiles(pr, chrom, threads));
+      return;
+    }
+    thread_count_ = std::min<size_t>(threads, n_);
+    try {
+      for (size_t i = 0; i < thread_count_; ++i)
+        threads_[i] = std::thread([this, i] { Consume(i); });
+    } catch (...) {
+      Stop();
+      throw;
     }
   }
+  ~LiveConsumers() { Stop(); }
   void Add(EndpointCounts row) {
     if (!n_) return;
-    if (threaded_ && !used_) {
+    if (thread_count_ && !used_) {
       std::unique_lock<std::mutex> lock(mutex_);
       if (published_ - consumed_ == blocks_.size()) {
         const auto start = std::chrono::steady_clock::now();
@@ -193,14 +230,19 @@ class LiveConsumers {
   }
   void Finish(BamStreamTracks* stats) {
     if (used_) Publish();
-    if (threaded_) {
+    if (tiles_) {
+      stats->released_coordinates += rows_;
+      tiles_->Finish(stats);
+      return;
+    }
+    if (thread_count_) {
       std::unique_lock<std::mutex> lock(mutex_);
       space_.wait(lock, [&] { return failure_ || consumed_ == published_; });
       if (failure_) std::rethrow_exception(failure_);
     }
     for (size_t i = 0; i < n_; ++i) workers_[i].Finish();
     stats->released_coordinates += rows_;
-    if (threaded_) stats->queued_bytes += rows_ * sizeof(EndpointCounts);
+    if (thread_count_) stats->queued_bytes += rows_ * sizeof(EndpointCounts);
     stats->producer_wait_ns += blocked_;
     stats->consumer_idle_ns += idle_;
   }
@@ -211,8 +253,18 @@ class LiveConsumers {
     EndpointCounts rows[kBlock];
     size_t n;
   };
-  void Apply(const Block& b) {
-    for (size_t j = 0; j < n_; ++j)
+  void Stop() {
+    if (!thread_count_) return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    ready_.notify_all();
+    for (auto& thread : threads_)
+      if (thread.joinable()) thread.join();
+  }
+  void Apply(const Block& b, size_t index, size_t stride) {
+    for (size_t j = index; j < n_; j += stride)
       for (size_t i = 0; i < b.n; ++i) workers_[j].Add(b.rows[i]);
   }
   void Publish() {
@@ -220,8 +272,12 @@ class LiveConsumers {
     b.n = used_;
     rows_ += used_;
     used_ = 0;
-    if (!threaded_) {
-      Apply(b);
+    if (tiles_) {
+      tiles_->Add(b.rows, b.n);
+      return;
+    }
+    if (!thread_count_) {
+      Apply(b, 0, 1);
       ++published_;
       return;
     }
@@ -229,21 +285,23 @@ class LiveConsumers {
       std::lock_guard<std::mutex> lock(mutex_);
       ++published_;
     }
-    ready_.notify_one();
+    if (thread_count_ == 1) ready_.notify_one();
+    else ready_.notify_all();
   }
-  void Consume() {
+  void Consume(size_t index) {
+    size_t& next = progress_[index];
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
-      if (consumed_ == published_ && !stop_) {
+      if (next == published_ && !stop_) {
         const auto start = std::chrono::steady_clock::now();
-        ready_.wait(lock, [&] { return consumed_ < published_ || stop_; });
+        ready_.wait(lock, [&] { return next < published_ || stop_; });
         idle_ += Elapsed(start);
       }
       if (stop_) return;
-      const auto& b = blocks_[consumed_ % blocks_.size()];
+      const auto& b = blocks_[next % blocks_.size()];
       lock.unlock();
       try {
-        Apply(b);
+        Apply(b, index, thread_count_);
       } catch (...) {
         lock.lock();
         failure_ = std::current_exception();
@@ -251,8 +309,13 @@ class LiveConsumers {
         return;
       }
       lock.lock();
-      ++consumed_;
-      space_.notify_one();
+      ++next;
+      // The producer may recycle a block only when every curve has consumed it.
+      const size_t complete = *std::min_element(progress_.begin(), progress_.begin() + thread_count_);
+      if (complete > consumed_) {
+        consumed_ = complete;
+        space_.notify_one();
+      }
     }
   }
   static uint64_t Elapsed(std::chrono::steady_clock::time_point start) {
@@ -262,7 +325,9 @@ class LiveConsumers {
   }
   uint64_t rows_ = 0, blocked_ = 0;
   std::atomic<uint64_t> idle_{0};
-  const bool threaded_;
+  size_t thread_count_ = 0;
+  std::array<size_t, 4> progress_{};
+  std::unique_ptr<BamControlTiles> tiles_;
   LiveCurve workers_[4];
   size_t n_ = 0, used_ = 0, published_ = 0, consumed_ = 0;
   std::array<Block, 4> blocks_;
@@ -270,23 +335,34 @@ class LiveConsumers {
   std::exception_ptr failure_;
   std::mutex mutex_;
   std::condition_variable ready_, space_;
-  std::thread worker_;
+  std::array<std::thread, 4> threads_;
 };
 
 class ChromosomeRing {
  public:
   ChromosomeRing(BamStreamTracks* output, BamChromRuns* chrom, int cap,
-                 const BamWindowParams& params, bool threaded)
+                 const BamWindowParams& params, unsigned consumer_threads, bool split_control = false)
       : output_(output),
         chrom_(chrom),
         cap_(cap),
         params_(params),
-        consumers_(params, chrom, false, threaded) {}
+        consumers_(params, chrom, false, consumer_threads, split_control),
+        history_(cap > 0) {}
   void AddEdgeCopy(const Fragment& f, int32_t weight = 1) {
     side_[f.start].first += weight;
     side_[f.end].second += weight;
   }
   bool Add(int32_t pos, const Fragment& f, std::string* error, int32_t weight = 1) {
+    const bool side = AdvanceEndpoints(pos, f);
+    const Decision decision = Cap(pos, f, error);
+    if (decision != Decision::keep) return decision == Decision::drop;
+    return Endpoints(f, side, weight, error);
+  }
+
+ private:
+  friend class BamEndpointWorker;
+  enum class Decision { keep, drop, invalid };
+  bool AdvanceEndpoints(int32_t pos, const Fragment& f) {
     Drain(std::max(0, pos - kWait));
     const bool long_pair = f.end - f.start >= kWait;
     const bool outside = f.start < frontier_ || int64_t(f.end) - frontier_ >= kSlots;
@@ -294,39 +370,29 @@ class ChromosomeRing {
       ++output_->long_pairs;
     else if (outside)
       ++output_->late_pairs;
+    return long_pair || outside;
+  }
+  Decision Cap(int32_t pos, const Fragment& f, std::string* error) {
     if (cap_ > 0) {
       int32_t* count;
-      if (long_pair)
+      if (f.end - f.start >= kWait)
         count = &long_caps_[{f.start, f.end}];
       else {
-        const int index = f.start & kMask;
-        auto& identity = identities_[index];
-        // Retain the most recent exact pair identities at each ring index
-        // even after its endpoint counters have been released.
-        if (identity.start > f.start) {
+        count = history_.Count(f.start, f.end);
+        if (!count) {
           *error = "cannot apply duplicate cap " + std::to_string(cap_) + " exactly: read POS " +
                    std::to_string(int64_t(pos) + 1) + ", fragment [" + std::to_string(f.start) +
                    "," + std::to_string(f.end) + ") is behind retained pair history";
-          return false;
-        }
-        if (identity.start != f.start) {
-          if (identity.multiple) overflow_.erase(index);
-          identity.start = f.start;
-          identity.end = f.end;
-          identity.count = 0;
-          identity.multiple = false;
-        }
-        if (identity.end == f.end)
-          count = &identity.count;
-        else {
-          identity.multiple = true;
-          count = &overflow_[index][f.end];
+          return Decision::invalid;
         }
       }
-      if (*count == cap_) return true;
+      if (*count == cap_) return Decision::drop;
       ++*count;
     }
-    if (long_pair || outside) {
+    return Decision::keep;
+  }
+  bool Endpoints(const Fragment& f, bool side, int32_t weight, std::string* error) {
+    if (side) {
       side_[f.start].first += weight;
       side_[f.end].second += weight;
     } else {
@@ -344,6 +410,8 @@ class ChromosomeRing {
     output_->retained_bp += int64_t(f.end - f.start) * weight;
     return true;
   }
+
+ public:
   bool Finish(std::string* error) {
     Drain(int64_t(INT32_MAX) + 1);
     consumers_.Finish(output_);
@@ -363,10 +431,6 @@ class ChromosomeRing {
  private:
   struct Slot {
     int32_t starts = 0, ends = 0;
-  };
-  struct Identity {
-    int32_t start = -1, end = 0, count = 0;
-    bool multiple = false;
   };
   void Mark(int32_t pos) { occupied_[(pos & kMask) / 64] |= uint64_t(1) << (pos & 63); }
   void Drain(int64_t target) {
@@ -394,13 +458,120 @@ class ChromosomeRing {
   BamWindowParams params_;
   LiveConsumers consumers_;
   std::array<Slot, kSlots> slots_;
-  std::array<Identity, kSlots> identities_;
+  BamPairHistory history_;
   std::array<uint64_t, kSlots / 64> occupied_{};
-  std::unordered_map<int32_t, std::map<int32_t, int32_t>> overflow_;
   int64_t frontier_ = 0;
   std::map<Pair, int32_t> long_caps_;
   std::map<int32_t, std::pair<int64_t, int64_t>> side_;
 };
+// Cap decisions belong to the merge thread. The endpoint thread sees every
+// watermark in order, even when the cap rejected the associated fragment.
+class BamEndpointWorker {
+ public:
+  BamEndpointWorker(ChromosomeRing& ring, const std::vector<std::string>& paths,
+                    const std::string& chromosome)
+      : ring_(ring), paths_(paths), chromosome_(chromosome), blocks_(4),
+        thread_([this] { Run(); }) {}
+  ~BamEndpointWorker() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    ready_.notify_one();
+    thread_.join();
+  }
+  bool Add(int32_t pos, const Fragment& f, size_t file, std::string* error) {
+    const auto decision = ring_.Cap(pos, f, error);
+    if (!used_) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      space_.wait(lock, [&] { return failure_ || published_ - consumed_ < blocks_.size(); });
+      if (failure_) std::rethrow_exception(failure_);
+    }
+    auto& block = blocks_[published_ % blocks_.size()];
+    block.rows[used_++] = {pos, f.start, f.end,
+                           decision == ChromosomeRing::Decision::keep ? int32_t(file) : -1};
+    if (used_ == block.rows.size()) Publish();
+    return decision != ChromosomeRing::Decision::invalid;
+  }
+  // On an input error only preceding records must complete. At a chromosome
+  // boundary the endpoint worker must also finish the curves and corrections.
+  void Flush(bool finish_chromosome) {
+    if (used_) Publish();
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (finish_chromosome) {
+      finish_ = true;
+      ready_.notify_one();
+    }
+    space_.wait(lock, [&] {
+      return failure_ || (consumed_ == published_ && (!finish_chromosome || done_));
+    });
+    if (failure_) std::rethrow_exception(failure_);
+  }
+ private:
+  struct Row { int32_t pos, start, end, file; };
+  struct Block {
+    std::array<Row, 4096> rows;
+    size_t size;
+  };
+  void Publish() {
+    blocks_[published_ % blocks_.size()].size = used_;
+    used_ = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++published_;
+    }
+    ready_.notify_one();
+  }
+  void Apply(const Block& block) {
+    std::string error;
+    for (size_t i = 0; i < block.size; ++i) {
+      const auto& row = block.rows[i];
+      Fragment f;
+      f.start = row.start;
+      f.end = row.end;
+      const bool side = ring_.AdvanceEndpoints(row.pos, f);
+      if (row.file >= 0 && !ring_.Endpoints(f, side, 1, &error))
+        throw std::runtime_error(paths_[row.file] + " (" + chromosome_ + "): " + error);
+    }
+  }
+  void Run() {
+    try {
+      std::unique_lock<std::mutex> lock(mutex_);
+      for (;;) {
+        ready_.wait(lock, [&] { return stop_ || consumed_ < published_ || finish_; });
+        if (stop_) return;
+        if (consumed_ == published_) break;
+        const auto& block = blocks_[consumed_ % blocks_.size()];
+        lock.unlock();
+        Apply(block);
+        lock.lock();
+        ++consumed_;
+        space_.notify_one();
+      }
+      lock.unlock();
+      std::string error;
+      if (!ring_.Finish(&error)) throw std::runtime_error(error);
+      lock.lock();
+      done_ = true;
+      space_.notify_one();
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      failure_ = std::current_exception();
+      space_.notify_one();
+    }
+  }
+  ChromosomeRing& ring_;
+  const std::vector<std::string>& paths_;
+  const std::string& chromosome_;
+  std::vector<Block, BamHistoryAllocator<Block>> blocks_;
+  size_t published_ = 0, consumed_ = 0, used_ = 0;
+  std::mutex mutex_;
+  std::condition_variable ready_, space_;
+  std::exception_ptr failure_;
+  bool stop_ = false, finish_ = false, done_ = false;
+  std::thread thread_;
+};
+
 struct Cut {
   int64_t offset = 0, after = 0;
   int32_t tid = -1, pos = -1;
@@ -837,6 +1008,7 @@ static BamStreamResult StreamBamTracksImpl(const std::string& path, int threads,
 BamStreamResult StreamBamTracks(const std::string& path, int threads, int cap,
                                 const BamWindowParams& params, BamStreamTracks* out,
                                 std::string* error) {
+  const BamInputRecorder record({path}, out);
   try {
     BamWindowParams configured = params;
     std::unique_ptr<BamReaderPool> own;
@@ -866,41 +1038,477 @@ struct PooledWorker {
   std::string error;
 };
 
-void MergeBamPiece(PooledInputs& sources, const PooledReferences& refs,
-                   const std::vector<BamIndex>& indexes, int task, int cap,
-                   const BamWindowParams& params, bool threaded, PooledWorker& worker) {
+template <bool parallel_endpoints = false, class Sources>
+void MergeBamPiece(Sources& sources, const std::vector<std::string>& paths,
+                   const PooledReferences& refs, int cap,
+                   const BamWindowParams& params, unsigned consumer_threads, PooledWorker& worker,
+                   bool split_control = false) {
   auto later = [&](size_t i, size_t j) {
     const auto &a = *sources[i], &b = *sources[j];
     return std::tie(a.rank, a.position, i) > std::tie(b.rank, b.position, j);
   };
-  std::priority_queue<size_t, std::vector<size_t>, decltype(later)> pending(later);
+  std::vector<size_t> ready;
+  ready.reserve(sources.size());
   auto& out = worker.tracks;
   for (size_t i = 0; i < sources.size(); ++i) {
-    if (!indexes.empty() && !sources[i]->Select(indexes[i].get(), task < 0 ? nullptr : &refs.names[task]))
-      continue;
-    if (sources[i]->Advance(out.stats)) pending.push(i);
+    if (sources[i]->Advance(out.stats)) ready.push_back(i);
   }
   std::unique_ptr<ChromosomeRing> ring;
+  std::unique_ptr<BamEndpointWorker> endpoints;
   int active = -1;
   std::string error;
-  while (!pending.empty()) {
-    const size_t i = pending.top();
-    pending.pop();
-    auto& input = *sources[i];
-    if (active != input.rank) {
-      if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
-      active = input.rank;
-      auto& chrom = out.chroms[refs.names[active]];
-      chrom.reference_length = refs.lengths[active];
-      ring.reset(new ChromosomeRing(&out, &chrom, cap, params, threaded));
+  BamMergeSources<decltype(later)> pending(std::move(ready), later);
+  auto finish = [&] {
+    if (endpoints) endpoints->Flush(true);
+    else if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
+  };
+  try {
+    while (!pending.Empty()) {
+      const size_t i = pending.Take();
+      auto& input = *sources[i];
+      if (active != input.rank) {
+        finish();
+        endpoints.reset();
+        active = input.rank;
+        auto& chrom = out.chroms[refs.names[active]];
+        chrom.reference_length = refs.lengths[active];
+        ring.reset(new ChromosomeRing(&out, &chrom, cap, params, consumer_threads, split_control));
+        if (parallel_endpoints)
+          endpoints.reset(new BamEndpointWorker(*ring, paths, refs.names[active]));
+      }
+      ++worker.totals[i].count;
+      worker.totals[i].bases += input.fragment.end - input.fragment.start;
+      const bool ok = parallel_endpoints ? endpoints->Add(input.position, input.fragment, i, &error)
+                                         : ring->Add(input.position, input.fragment, &error);
+      if (!ok)
+        throw std::runtime_error(input.path + " (" + refs.names[active] + "): " + error);
+      pending.Advanced(input.Advance(out.stats));
     }
-    ++worker.totals[i].count;
-    worker.totals[i].bases += input.fragment.end - input.fragment.start;
-    if (!ring->Add(input.position, input.fragment, &error))
-      throw std::runtime_error(input.path + " (" + refs.names[active] + "): " + error);
-    if (input.Advance(out.stats)) pending.push(i);
+  } catch (...) {
+    // Honor an earlier endpoint failure before a later input or cap error.
+    if (endpoints) endpoints->Flush(false);
+    throw;
   }
-  if (ring && !ring->Finish(&error)) throw std::runtime_error(error);
+  finish();
+}
+
+// Several indexed files of one role, read in pieces within chromosomes
+// (SPEC_STREAMING.md, requirement 12). Every file is cut at the record its
+// index gives for the same genomic position, so no record is read twice and
+// each piece merges the files' streams into one ring. At a cut the files'
+// first positions can differ by up to an index window: every fragment within
+// the guard distance of that zone goes to the side records, which are added
+// with one cap across pieces, as for the pieces of one file.
+struct PooledStart {
+  int64_t offset = -1, after = -1;  // offset -1: no record of the file in this piece
+  int32_t pos = -1;
+  int accepted = 0;
+  Fragment fragment;
+};
+struct PooledSpan {
+  int rank = -1;  // -1: the unplaced records, which are only counted
+  int32_t lo = INT32_MIN, hi = INT32_MAX;  // domain of the piece's tracks
+  int64_t bytes = 0;                       // compressed bytes of all files
+  std::vector<int> tids;                   // per file; -1 where the reference is absent
+  std::vector<PooledStart> starts;         // per file
+  std::vector<int64_t> limits;             // per file: the next cut in that file, -1 = end
+  int inflate = 0;                         // inflate helpers for a piece the index cannot cut
+};
+struct PooledZone {
+  int32_t lo, hi;  // first positions of the files at one cut
+};
+constexpr int64_t kMaxPooledZone = 1 << 16;
+
+int64_t CompressedBytes(uint64_t from, uint64_t to) {
+  return to > from ? int64_t(to >> 16) - int64_t(from >> 16) : 0;
+}
+
+// Physical bounds of the index chunks selected by a genomic interval.
+bool IndexedRange(const hts_idx_t* index, int tid, int64_t lo, int64_t hi,
+                  uint64_t* begin, uint64_t* end) {
+  std::unique_ptr<hts_itr_t, decltype(&hts_itr_destroy)> it(
+      sam_itr_queryi(index, tid, lo, hi), hts_itr_destroy);
+  if (!it) throw std::runtime_error("cannot query BAM index");
+  if (!it->n_off) return false;
+  *begin = it->off[0].u;
+  *end = it->off[0].v;
+  for (int i = 1; i < it->n_off; ++i) {
+    *begin = std::min<uint64_t>(*begin, it->off[i].u);
+    *end = std::max<uint64_t>(*end, it->off[i].v);
+  }
+  return true;
+}
+
+std::vector<PooledSpan> PlanPooledSpans(const std::vector<std::string>& paths,
+                                        const PooledInputs& inputs, const PooledReferences& refs,
+                                        const std::vector<BamIndex>& indexes, int threads,
+                                        std::map<int, std::vector<PooledZone>>* zones,
+                                        int64_t* not_taken) {
+  const size_t nf = paths.size();
+  int64_t total = 0;
+  for (const auto& path : paths) {
+    struct stat st;
+    if (!stat(path.c_str(), &st)) total += st.st_size;
+  }
+  const int64_t chunk = std::max<int64_t>(1, total / (3 * int64_t(threads)));
+  std::vector<ReaderPtr> readers;
+  for (const auto& path : paths) {
+    readers.emplace_back(bgzf_open(path.c_str(), "r"), bgzf_close);
+    if (!readers.back()) throw std::runtime_error(path + ": cannot open BAM");
+  }
+  std::unique_ptr<bam1_t, decltype(&bam_destroy1)> b(bam_init1(), bam_destroy1);
+  // Read each cut's first record once here; its piece starts with it.
+  auto read_start = [&](size_t f, uint64_t offset, int tid, PooledStart* s) {
+    if (bgzf_seek(readers[f].get(), offset, SEEK_SET) < 0 || bam_read1(readers[f].get(), b.get()) < 0)
+      throw std::runtime_error(paths[f] + ": cannot read indexed BAM joint at virtual offset " +
+                               std::to_string(offset));
+    if (b->core.tid != tid)
+      throw std::runtime_error(paths[f] + ": BAM index points outside its reference");
+    s->offset = offset;
+    s->after = bgzf_tell(readers[f].get());
+    s->pos = b->core.pos;
+    int64_t bp;
+    s->accepted = BampeFragmentFromFields(b->core.flag, b->core.tid, b->core.pos, b->core.mpos,
+                                          b->core.isize, inputs[f]->header.get(), &s->fragment, &bp);
+  };
+  std::vector<PooledSpan> spans;
+  for (int r = 0; r < int(refs.names.size()); ++r) {
+    std::vector<int> tids(nf, -1);
+    std::vector<uint64_t> begin(nf), end(nf);
+    bool any = false;
+    int64_t span_bytes_left = 0;
+    for (size_t f = 0; f < nf; ++f) {
+      const int tid = sam_hdr_name2tid(inputs[f]->header.get(), refs.names[r].c_str());
+      if (tid < 0) continue;
+      try {
+        if (!IndexedRange(indexes[f].get(), tid, 0, HTS_POS_MAX, &begin[f], &end[f])) continue;
+      } catch (const std::exception& e) {
+        throw std::runtime_error(paths[f] + ": " + e.what());
+      }
+      tids[f] = tid;
+      span_bytes_left += CompressedBytes(begin[f], end[f]);
+      any = true;
+    }
+    if (!any) continue;
+    PooledSpan span;
+    span.rank = r;
+    span.tids = tids;
+    span.starts.assign(nf, PooledStart());
+    for (size_t f = 0; f < nf; ++f)
+      if (tids[f] >= 0) read_start(f, begin[f], tids[f], &span.starts[f]);
+    const int64_t length = refs.lengths[r];
+    std::vector<uint64_t> grid = begin;  // offsets at the last grid position
+    int64_t bytes = 0;                   // since the span's start
+    int32_t previous_hi = INT32_MIN;
+    const int64_t stride =
+        std::max<int64_t>(16384, std::min<int64_t>(4 << 20, length / (3 * int64_t(threads))));
+    // A cut must leave at least a quarter chunk on the right.
+    std::vector<uint64_t> at(nf);
+    std::vector<bool> has(nf, false);
+    for (int64_t p = stride; p < length && span_bytes_left >= chunk + chunk / 4; p += stride) {
+      int64_t remaining = 0;
+      for (size_t f = 0; f < nf; ++f) {
+        if (tids[f] < 0) continue;
+        uint64_t first = 0, last = 0;
+        // Any indexed record boundary is a candidate; read_start checks the
+        // actual positions before accepting a joint. In a coverage gap the
+        // suffix query can still locate data farther along this chromosome.
+        has[f] = IndexedRange(indexes[f].get(), tids[f], p, p + 1, &first, &last) ||
+                 IndexedRange(indexes[f].get(), tids[f], p, HTS_POS_MAX, &first, &last);
+        at[f] = has[f] ? std::max(first, grid[f]) : end[f];
+        if (at[f] >= end[f]) {  // no record of the reference from here on
+          has[f] = false;
+          at[f] = end[f];
+        }
+        bytes += CompressedBytes(grid[f], at[f]);
+        remaining += CompressedBytes(at[f], end[f]);
+        grid[f] = at[f];
+      }
+      if (remaining < chunk / 4) break;
+      if (bytes < chunk) continue;
+      // Every file of the chromosome must be cut at a record of its own: a
+      // file left whole would hold records beyond the new piece's start.
+      bool all = true;
+      for (size_t f = 0; f < nf; ++f) all = all && (tids[f] < 0 || has[f]);
+      if (!all) {
+        ++*not_taken;
+        continue;
+      }
+      PooledSpan next;
+      next.rank = r;
+      next.tids = tids;
+      next.starts.assign(nf, PooledStart());
+      int32_t lo = INT32_MAX, hi = INT32_MIN;
+      for (size_t f = 0; f < nf; ++f) {
+        if (!has[f]) continue;
+        read_start(f, at[f], tids[f], &next.starts[f]);
+        lo = std::min(lo, next.starts[f].pos);
+        hi = std::max(hi, next.starts[f].pos);
+      }
+      // A cut must leave its zone narrow and after the previous one.
+      if (lo > hi || int64_t(hi) - lo > kMaxPooledZone || lo <= previous_hi ||
+          (span.lo != INT32_MIN && lo <= span.lo)) {
+        ++*not_taken;
+        continue;
+      }
+      for (size_t f = 0; f < nf; ++f)
+        if (has[f] && span.starts[f].offset == int64_t(at[f])) span.starts[f] = PooledStart();
+      span.hi = lo;
+      span.bytes = bytes;
+      spans.push_back(span);
+      (*zones)[r].push_back({lo, hi});
+      previous_hi = hi;
+      span = next;
+      span.lo = lo;
+      span_bytes_left = remaining;
+      bytes = 0;
+    }
+    for (size_t f = 0; f < nf; ++f)
+      if (tids[f] >= 0) bytes += CompressedBytes(grid[f], end[f]);
+    span.bytes = bytes;
+    spans.push_back(span);
+  }
+  // Each file's piece ends where that file's next piece, or its unplaced records, begin.
+  std::vector<std::vector<int64_t>> cuts(nf);
+  int64_t unplaced = 0;
+  for (size_t f = 0; f < nf; ++f) {
+    for (const auto& s : spans)
+      if (s.starts[f].offset >= 0) cuts[f].push_back(s.starts[f].offset);
+    std::unique_ptr<hts_itr_t, decltype(&hts_itr_destroy)> it(
+        sam_itr_queryi(indexes[f].get(), HTS_IDX_NOCOOR, 0, 0), hts_itr_destroy);
+    // htslib starts unplaced records after the last placed one (curr_off).
+    if (it && !it->finished) {
+      cuts[f].push_back(int64_t(it->curr_off));
+      struct stat st;
+      if (!stat(paths[f].c_str(), &st))
+        unplaced += std::max<int64_t>(0, st.st_size - int64_t(it->curr_off >> 16));
+    }
+    std::sort(cuts[f].begin(), cuts[f].end());
+  }
+  for (auto& s : spans) {
+    s.limits.assign(nf, -1);
+    for (size_t f = 0; f < nf; ++f) {
+      if (s.starts[f].offset < 0) continue;
+      auto next = std::upper_bound(cuts[f].begin(), cuts[f].end(), s.starts[f].offset);
+      if (next != cuts[f].end()) s.limits[f] = *next;
+    }
+  }
+  // A piece more than twice the target size could not be cut (a pile within
+  // one index window, such as chrM in ATAC-seq). Its files are inflated on
+  // helper threads, about one per further target size, taken from the readers;
+  // at most half of the threads help.
+  int helpers = 0;
+  std::vector<size_t> heavy;
+  for (size_t i = 0; i < spans.size(); ++i)
+    if (spans[i].bytes >= 2 * chunk) heavy.push_back(i);
+  std::stable_sort(heavy.begin(), heavy.end(),
+                   [&](size_t a, size_t b) { return spans[a].bytes > spans[b].bytes; });
+  for (size_t i : heavy) {
+    const int want = int(std::min<int64_t>(threads, spans[i].bytes / chunk)) - 1;
+    const int k = std::min(want, threads / 2 - helpers);
+    if (k <= 0) break;
+    spans[i].inflate = k;
+    helpers += k;
+  }
+  PooledSpan rest;
+  rest.bytes = unplaced;
+  spans.push_back(rest);
+  return spans;
+}
+
+// One piece of one chromosome: the files' records in the piece, merged by
+// position into one ring; fragments near a joint or longer than the ring go to
+// the side records, as ReadIndexedPieces does for one file.
+void ReadPooledSpan(const std::vector<std::string>& paths, const PooledInputs& inputs,
+                    const PooledReferences& refs, const PooledSpan& span,
+                    const std::vector<PooledZone>* zones, int cap, const BamWindowParams& params,
+                    int64_t guard, htsThreadPool* inflate, Piece* piece,
+                    std::vector<BamFragmentTotals>* totals) {
+  struct Source {
+    size_t file;
+    ReaderPtr fp{nullptr, bgzf_close};
+    std::unique_ptr<BamFixedReader> reader;
+    bool boot = true;
+    int32_t pos = -1, last = -1;
+    Fragment f;
+  };
+  auto& stats = piece->tracks.stats;
+  std::vector<Source> sources;
+  sources.reserve(paths.size());
+  for (size_t f = 0; f < paths.size(); ++f) {
+    if (span.starts[f].offset < 0) continue;
+    sources.emplace_back();
+    auto& s = sources.back();
+    s.file = f;
+    s.fp.reset(bgzf_open(paths[f].c_str(), "r"));
+    if (s.fp && inflate && bgzf_thread_pool(s.fp.get(), inflate->pool, inflate->qsize) < 0)
+      throw std::runtime_error(paths[f] + ": cannot start BGZF inflate workers");
+    if (!s.fp || bgzf_seek(s.fp.get(), span.starts[f].after, SEEK_SET) < 0)
+      throw std::runtime_error(paths[f] + ": cannot seek to indexed BAM piece");
+    s.reader.reset(new BamFixedReader(s.fp.get(), span.limits[f]));
+  }
+  auto advance = [&](Source& s) {
+    const auto& start = span.starts[s.file];
+    for (;;) {
+      int32_t tid, pos;
+      Fragment f;
+      int status;
+      if (s.boot) {
+        s.boot = false;
+        tid = span.tids[s.file];
+        pos = start.pos;
+        f = start.fragment;
+        status = start.accepted;
+      } else
+        status = s.reader->Next(inputs[s.file]->header.get(), &tid, &pos, &f);
+      if (status == -1) return false;
+      if (status == -2)
+        throw std::runtime_error(paths[s.file] + ": truncated or invalid BAM record");
+      ++stats.records_read;
+      // A BAI linear index holds mapped reads only, so the indexed start of
+      // the next reference can follow its unmapped reads placed at a mate.
+      if (tid != span.tids[s.file] && !status) {
+        ++stats.records_skipped;
+        continue;
+      }
+      if (tid != span.tids[s.file])
+        throw std::runtime_error(paths[s.file] + ": the indexed piece of " + refs.names[span.rank] +
+                                 " from " + std::to_string(span.lo) + " to " + std::to_string(span.hi) +
+                                 " (virtual offsets " + std::to_string(start.offset) + " to " +
+                                 std::to_string(span.limits[s.file]) + ") holds a record of reference " +
+                                 std::to_string(tid) + " at " + std::to_string(pos));
+      if (pos >= 0) {
+        if (pos < s.last)
+          throw std::runtime_error(paths[s.file] + ": BAM records out of coordinate order while pooling");
+        s.last = pos;
+      }
+      if (!status) {
+        ++stats.records_skipped;
+        continue;
+      }
+      s.pos = pos;
+      s.f = f;
+      return true;
+    }
+  };
+  auto later = [&](size_t i, size_t j) {
+    return std::tie(sources[i].pos, sources[i].file) > std::tie(sources[j].pos, sources[j].file);
+  };
+  std::vector<size_t> ready;
+  ready.reserve(sources.size());
+  for (size_t i = 0; i < sources.size(); ++i)
+    if (advance(sources[i])) ready.push_back(i);
+  const std::string& name = refs.names[span.rank];
+  auto bounds = params;
+  bounds.piece_lo = span.lo;
+  bounds.piece_hi = span.hi;
+  std::unique_ptr<ChromosomeRing> ring;
+  std::string error;
+  BamMergeSources<decltype(later)> pending(std::move(ready), later);
+  while (!pending.Empty()) {
+    const size_t i = pending.Take();
+    auto& s = sources[i];
+    const Fragment& f = s.f;
+    auto& total = (*totals)[s.file];
+    ++total.count;
+    total.bases += f.end - f.start;
+    if (!ring) {
+      auto& chrom = piece->tracks.chroms[name];
+      chrom.reference_length = refs.lengths[span.rank];
+      ring.reset(new ChromosomeRing(&piece->tracks, &chrom, cap, bounds, false));
+    }
+    const bool long_pair = f.end - f.start >= kWait;
+    bool edge = false;
+    if (zones) {
+      auto z = std::lower_bound(zones->begin(), zones->end(), int64_t(f.start) - guard,
+                                [](const PooledZone& a, int64_t v) { return int64_t(a.hi) < v; });
+      edge = z != zones->end() && int64_t(z->lo) <= int64_t(f.end) + guard;
+    }
+    const bool past_joint = span.lo != INT32_MIN && f.end < span.lo;
+    if (long_pair || edge || past_joint) {
+      if (long_pair) ++piece->tracks.long_pairs;
+      if (edge) ++piece->tracks.joint_pairs;
+      if (past_joint && !edge && !long_pair) {
+        ++piece->tracks.late_pairs;
+        if (cap > 0)
+          throw std::runtime_error(paths[s.file] + " (" + name + "): cannot apply duplicate cap " +
+                                   std::to_string(cap) + " exactly: read POS " +
+                                   std::to_string(int64_t(s.pos) + 1) + ", fragment [" +
+                                   std::to_string(f.start) + "," + std::to_string(f.end) +
+                                   ") is behind retained pair history at an indexed joint");
+      }
+      auto& copies = piece->side_pairs[span.rank][{f.start, f.end}];
+      if (cap < 0 || copies < cap) {
+        ++copies;
+        ring->AddEdgeCopy(f);
+      }
+    } else if (!ring->Add(s.pos, f, &error))
+      throw std::runtime_error(paths[s.file] + " (" + name + "): " + error);
+    pending.Advanced(advance(s));
+  }
+  if (ring && !ring->Finish(&error)) throw std::runtime_error(paths[0] + " (" + name + "): " + error);
+}
+
+// Adds the side records of all pieces with one cap across pieces: each piece
+// that a pair can reach gets the copies held by other pieces, within its domain.
+void AddPooledCorrections(const std::vector<PooledSpan>& spans, std::vector<Piece>& pieces,
+                          const PooledReferences& refs, int cap, const BamWindowParams& params,
+                          int64_t reach, BamStreamTracks* out) {
+  std::map<int, std::map<Pair, int64_t>> joint_counts;
+  for (auto& piece : pieces)
+    for (const auto& ch : piece.side_pairs) {
+      auto& counts = joint_counts[ch.first];
+      for (const auto& pair : ch.second) {
+        auto inserted = counts.emplace(pair.first, 0);
+        if (!inserted.second) ++out->shared_edge_pairs;
+        auto& total = inserted.first->second;
+        total += pair.second;
+        if (cap > 0) total = std::min<int64_t>(total, cap);
+      }
+    }
+  for (const auto& entry : joint_counts) {
+    const int rank = entry.first;
+    auto& chrom = out->chroms.at(refs.names[rank]);
+    std::vector<size_t> domains;
+    for (size_t j = 0; j < spans.size(); ++j)
+      if (spans[j].rank == rank) domains.push_back(j);
+    for (const auto& pair : entry.second) {
+      out->stats.fragments_retained += pair.second;
+      out->retained_bp += int64_t(pair.first.second - pair.first.first) * pair.second;
+    }
+    if (domains.size() < 2) continue;  // the only piece holds every copy
+    for (size_t owner : domains) {
+      auto bounds = params;
+      bounds.piece_lo = spans[owner].lo;
+      bounds.piece_hi = spans[owner].hi;
+      const auto local = pieces[owner].side_pairs.find(rank);
+      std::map<int32_t, std::pair<int64_t, int64_t>> endpoints;
+      for (const auto& pair : entry.second) {
+        const int32_t start = pair.first.first, end = pair.first.second;
+        if (int64_t(end) + reach < bounds.piece_lo || int64_t(start) - reach > bounds.piece_hi)
+          continue;
+        int64_t delta = pair.second;
+        if (local != pieces[owner].side_pairs.end()) {
+          auto it = local->second.find(pair.first);
+          if (it != local->second.end()) delta -= it->second;
+        }
+        if (!delta) continue;
+        endpoints[start].first += delta;
+        endpoints[end].second += delta;
+      }
+      if (endpoints.empty()) continue;
+      chrom.pieces.emplace_back(new BamChromRuns());
+      auto& c = *chrom.pieces.back();
+      c.reference_length = chrom.reference_length;
+      LiveConsumers side(bounds, &c, true, false);
+      for (const auto& row : endpoints) {
+        if (row.second.first > INT32_MAX || row.second.second > INT32_MAX)
+          throw std::runtime_error("pooled joint endpoint count exceeds signed 32 bits");
+        side.Add({row.first, int32_t(row.second.first), int32_t(row.second.second)});
+      }
+      side.Finish(out);
+    }
+  }
 }
 
 }  // namespace
@@ -908,9 +1516,11 @@ void MergeBamPiece(PooledInputs& sources, const PooledReferences& refs,
 bool StreamPooledBamTracks(const std::vector<std::string>& paths, int threads, int cap,
                            const BamWindowParams& params, BamStreamTracks* output,
                            std::vector<BamFragmentTotals>* totals, std::string* error) {
+  const BamInputRecorder record(paths, output);
   try {
     if (paths.empty() || threads < 1 || cap == 0 || cap < -1)
       throw std::runtime_error("invalid pooled BAM reader parameters");
+    BamReaderPool local_pool;  // Outlive files attached to it even on read errors.
     PooledInputs initial = OpenPool(paths, params.reader_command);
     std::vector<BamIndex> indexes;
     for (auto& input : initial) {
@@ -926,52 +1536,148 @@ bool StreamPooledBamTracks(const std::vector<std::string>& paths, int threads, i
     }
     const bool indexed = !indexes.empty();
     const PooledReferences refs(initial, indexed);
-    std::vector<int> tasks(refs.names.size());
-    std::iota(tasks.begin(), tasks.end(), 0);
-    // Schedule the longest chromosomes early. Only reference metadata is ordered.
-    std::stable_sort(tasks.begin(), tasks.end(),
-                     [&](int a, int b) { return refs.lengths[a] > refs.lengths[b]; });
-    tasks.push_back(-1);  // Count unplaced records in indexed files as skipped.
-    const int n = indexed ? std::min<size_t>(threads, tasks.size()) : 1;
-    std::vector<PooledWorker> workers(n);
-    std::atomic<size_t> next(0);
-    BamReaderPool local_pool;
-    htsThreadPool inflate = {};
-    if (!indexed && threads >= 3) {
-      auto& pool = params.pool ? *params.pool : local_pool;
-      inflate.pool = pool.Workers(threads - 2);
-      inflate.qsize = std::max(2, threads - 2);
-    }
-#pragma omp parallel num_threads(n)
-    {
-      // All exceptions must leave the OpenMP region through the caller.
-      auto& worker = workers[omp_get_thread_num()];
-      try {
-        auto sources = omp_get_thread_num() == 0 ? std::move(initial) : OpenPool(paths, params.reader_command);
-        refs.SetRanks(sources);
-        worker.totals.resize(paths.size());
-        if (indexed) {
-          for (size_t j; (j = next.fetch_add(1)) < tasks.size();)
-            MergeBamPiece(sources, refs, indexes, tasks[j], cap, params, false, worker);
-        } else {
-          for (auto& input : sources) input->UseStream(inflate.pool ? &inflate : nullptr);
-          MergeBamPiece(sources, refs, indexes, -1, cap, params, threads >= 2, worker);
-        }
-        for (auto& input : sources) input->Finish();
-      } catch (const std::exception& e) {
-        worker.error = e.what();
-        next.store(tasks.size());
-      }
-    }
     BamStreamTracks out;
     std::vector<BamFragmentTotals> file_totals(paths.size());
-    for (auto& worker : workers) {
-      if (!worker.error.empty()) throw std::runtime_error(worker.error);
-      if (worker.totals.empty()) continue;  // Runtime may limit the OpenMP team.
-      for (size_t i = 0; i < paths.size(); ++i) {
-        file_totals[i].count += worker.totals[i].count;
-        file_totals[i].bases += worker.totals[i].bases;
+    std::string how = "coordinate stream";
+    if (indexed) {
+      // Pieces within chromosomes, cut at the same genomic positions in every
+      // file; the largest are read first.
+      int64_t reach = (int64_t(params.llocal) + 1) / 2;
+      if (params.bin_width) reach = std::max(reach, int64_t(params.extension) / 2 + params.bin_width);
+      const int64_t guard = std::max(reach, int64_t(cap > 0 ? kWait : 0));
+      std::map<int, std::vector<PooledZone>> zones;
+      int64_t not_taken = 0;
+      const std::vector<PooledSpan> spans =
+          PlanPooledSpans(paths, initial, refs, indexes, threads, &zones, &not_taken);
+      std::vector<Piece> pieces(spans.size());
+      std::vector<std::vector<BamFragmentTotals>> piece_totals(
+          spans.size(), std::vector<BamFragmentTotals>(paths.size()));
+      std::vector<size_t> order(spans.size());
+      std::iota(order.begin(), order.end(), size_t(0));
+      std::stable_sort(order.begin(), order.end(),
+                       [&](size_t a, size_t b) { return spans[a].bytes > spans[b].bytes; });
+      // Inflate helpers of pieces the index could not cut come out of the
+      // readers, so that no more than `threads` threads work at once.
+      int helpers = 0;
+      for (const auto& span : spans) helpers += span.inflate;
+      std::unique_ptr<hts_tpool, decltype(&hts_tpool_destroy)> helper_pool(
+          helpers ? hts_tpool_init(helpers) : nullptr, hts_tpool_destroy);
+      if (helpers && !helper_pool) throw std::runtime_error("cannot allocate BGZF inflate workers");
+      htsThreadPool inflate = {helper_pool.get(), 2 * helpers};
+      const int n = int(std::max<size_t>(1, std::min<size_t>(size_t(threads - helpers), spans.size())));
+      std::vector<std::string> errors(n);
+      std::atomic<size_t> next(0);
+#pragma omp parallel num_threads(n)
+      {
+        // All exceptions must leave the OpenMP region through the caller.
+        const int w = omp_get_thread_num();
+        try {
+          for (size_t j; (j = next.fetch_add(1)) < order.size();) {
+            const size_t k = order[j];
+            if (spans[k].rank < 0) {  // Count unplaced records as skipped.
+              auto sources = OpenPool(paths, params.reader_command);
+              refs.SetRanks(sources);
+              PooledWorker worker;
+              worker.totals.resize(paths.size());
+              for (size_t f = 0; f < sources.size(); ++f)
+                sources[f]->Select(indexes[f].get(), nullptr);
+              MergeBamPiece(sources, paths, refs, cap, params, false, worker);
+              for (auto& input : sources) input->Finish();
+              pieces[k].tracks = std::move(worker.tracks);
+            } else {
+              const auto z = zones.find(spans[k].rank);
+              ReadPooledSpan(paths, initial, refs, spans[k], z == zones.end() ? nullptr : &z->second,
+                             cap, params, guard, spans[k].inflate ? &inflate : nullptr, &pieces[k],
+                             &piece_totals[k]);
+            }
+          }
+        } catch (const std::exception& e) {
+          errors[w] = e.what();
+          next.store(order.size());
+        }
       }
+      for (const auto& e : errors)
+        if (!e.empty()) throw std::runtime_error(e);
+      for (size_t k = 0; k < spans.size(); ++k) {
+        for (size_t i = 0; i < paths.size(); ++i) {
+          file_totals[i].count += piece_totals[k][i].count;
+          file_totals[i].bases += piece_totals[k][i].bases;
+        }
+        auto& x = pieces[k].tracks;
+        out.stats.records_read += x.stats.records_read;
+        out.stats.records_skipped += x.stats.records_skipped;
+        out.stats.fragments_retained += x.stats.fragments_retained;
+        out.retained_bp += x.retained_bp;
+        out.long_pairs += x.long_pairs;
+        out.late_pairs += x.late_pairs;
+        out.joint_pairs += x.joint_pairs;
+        out.released_coordinates += x.released_coordinates;
+        out.queued_bytes += x.queued_bytes;
+        out.producer_wait_ns += x.producer_wait_ns;
+        out.consumer_idle_ns += x.consumer_idle_ns;
+        for (auto& c : x.chroms) {
+          auto it = out.chroms.find(c.first);
+          if (it == out.chroms.end())
+            out.chroms.emplace(c.first, std::move(c.second));
+          else
+            it->second.pieces.emplace_back(new BamChromRuns(std::move(c.second)));
+        }
+        x = BamStreamTracks();
+      }
+      AddPooledCorrections(spans, pieces, refs, cap, params, reach, &out);
+      size_t joints = 0;
+      for (const auto& z : zones) joints += z.second.size();
+      how = "indexed pieces (" + std::to_string(spans.size()) + " pieces, " + std::to_string(n) +
+            " readers, " + std::to_string(helpers) + " inflate helpers, " + std::to_string(joints) +
+            " joints, " + std::to_string(not_taken) + " cuts not taken)";
+    } else {
+      // A reader blocked on a pipe or external producer must remain under the
+      // merge's control. Regular files are inflated and parsed in chunks by
+      // workers that do both, each on its own blocks.
+      const bool regular_files = params.reader_command.empty() &&
+          std::all_of(paths.begin(), paths.end(), [](const std::string& path) {
+            struct stat st;
+            return path != "-" && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+          });
+      const bool chunked = regular_files && threads >= 3;
+      const bool parallel_endpoints = chunked && threads >= 24;
+      int consumer_threads = threads >= 2;
+      if (regular_files && threads >= 8 && params.control && params.d)
+        consumer_threads += int(params.slocal != 0) + int(params.llocal > params.slocal);
+      const bool split_control = regular_files && threads >= 8 && BamControlTiles::Supports(params);
+      if (split_control) consumer_threads = std::min(threads >= 16 ? 6 : 3, threads / 4);
+      PooledWorker worker;
+      refs.SetRanks(initial);
+      worker.totals.resize(paths.size());
+      if (chunked) {
+        const int workers = std::max(1, threads - 1 - consumer_threads - int(parallel_endpoints));
+        BamChunkReaders readers(initial, workers);
+        if (parallel_endpoints)
+          MergeBamPiece<true>(readers.sources, paths, refs, cap, params, consumer_threads, worker,
+                              split_control);
+        else
+          MergeBamPiece(readers.sources, paths, refs, cap, params, consumer_threads, worker,
+                        split_control);
+        how += " (" + std::to_string(workers) + " inflate-and-parse workers; " +
+               std::to_string(readers.joined()) + " chunks joined, " +
+               std::to_string(readers.reread()) + " read again)";
+        if (parallel_endpoints) how += " (endpoint worker)";
+      } else {
+        htsThreadPool inflate = {};
+        if (threads >= 3) {
+          auto& pool = params.pool ? *params.pool : local_pool;
+          const int workers = threads - 1 - consumer_threads;
+          inflate.pool = pool.Workers(workers);
+          inflate.qsize = std::max(2, workers);
+        }
+        for (auto& input : initial) input->UseStream(inflate.pool ? &inflate : nullptr, regular_files);
+        MergeBamPiece(initial, paths, refs, cap, params, consumer_threads, worker, split_control);
+      }
+      if (split_control) how += " (control tiles)";
+      if (consumer_threads > 1)
+        how += " (" + std::to_string(consumer_threads) + " pileup workers)";
+      for (auto& input : initial) input->Finish();
+      file_totals = worker.totals;
       auto& w = worker.tracks;
       for (auto& c : w.chroms) out.chroms.emplace(c.first, std::move(c.second));
       out.stats.records_read += w.stats.records_read;
@@ -992,8 +1698,7 @@ bool StreamPooledBamTracks(const std::vector<std::string>& paths, int threads, i
     out.stats.duplicates_removed = out.stats.fragments_parsed - out.stats.fragments_retained;
     fprintf(stderr, "[RapidMACS] pooled %zu %s BAMs by %s: %lld parsed, %lld retained, "
                     "%lld duplicate removals; long=%lld late=%lld\n",
-            paths.size(), params.control ? "control" : "treatment",
-            indexed ? "indexed chromosome" : "coordinate stream",
+            paths.size(), params.control ? "control" : "treatment", how.c_str(),
             (long long)out.stats.fragments_parsed, (long long)out.stats.fragments_retained,
             (long long)out.stats.duplicates_removed, (long long)out.long_pairs, (long long)out.late_pairs);
     *output = std::move(out);
@@ -1009,6 +1714,7 @@ bool StreamPooledBamTracks(const std::vector<std::string>& paths, int threads, i
 bool StreamSortedFragmentTracks(macs3::FragmentIterator& iter,
                                 const Macs3FragPeakPipelineParams& params, BamStreamTracks* out,
                                 std::string* error) {
+  const BamInputRecorder record({iter.InputPath()}, out);
   BamWindowParams windows;
   windows.treatment_local = !params.no_lambda;
   windows.fragment_windows = true;
@@ -1380,6 +2086,7 @@ bool StreamSortedFragmentFilePieces(const std::string& path, int threads,
   std::vector<FragmentCut> cuts;
   if (!FindFragmentCuts(path, threads, &table, &cuts)) return false;
   BamStreamTracks tracks;
+  const BamInputRecorder record({path}, out);
   if (!ReadFragmentPieces(path, threads, params, cuts, &table, &tracks, error)) return false;
   *out = std::move(tracks);
   return true;
@@ -1387,6 +2094,7 @@ bool StreamSortedFragmentFilePieces(const std::string& path, int threads,
 
 bool CountUnsortedBam(const std::string& path, int threads, int cap, const BamWindowParams& params,
                       BamStreamTracks* out, std::string* error) {
+  const BamInputRecorder record({path}, out);
   std::vector<ChromFragments> sorted;
   FragmentInputStats stats;
   *out = BamStreamTracks();
@@ -1949,6 +2657,7 @@ BamStreamResult StreamTextFragments(const std::vector<std::string>& paths,
                                     const TextFragmentOptions& options, BamStreamTracks* out,
                                     std::vector<BamFragmentTotals>* totals,
                                     TextFragmentStats* text, std::string* error) {
+  const BamInputRecorder record(paths, out);
   try {
     if (paths.empty() || options.threads < 1 || options.cap == 0 || options.cap < -1)
       throw std::runtime_error("invalid text fragment parameters");

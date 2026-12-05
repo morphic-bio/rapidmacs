@@ -33,6 +33,7 @@
 #include "rapidmacs/signac_bed_projection.h"
 #include "rapidmacs/stage_profile.h"
 #include "rapidmacs/streaming.h"
+#include "../src/path_identity.h"
 
 namespace {
 
@@ -307,6 +308,27 @@ std::string PeakFileStem(const std::string& path, const std::string& out_prefix)
   return path;
 }
 
+// With -B every file the call reads or writes is known before any is opened.
+// An output must not be an input, and no two outputs may be one file.
+bool BedGraphPathsAreDistinct(const std::vector<std::string>& inputs,
+                              const std::vector<std::string>& outputs) {
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    for (const auto& in : inputs)
+      if (chromap::peaks::OverwritesInput(outputs[i], in)) {
+        std::cerr << "-B/--bdg: the output " << outputs[i] << " is also the input " << in
+                  << "; nothing was written\n";
+        return false;
+      }
+    for (size_t j = 0; j < i; ++j)
+      if (chromap::peaks::SameFile(outputs[i], outputs[j])) {
+        std::cerr << "-B/--bdg: two outputs would be written to the same file, " << outputs[j]
+                  << " and " << outputs[i] << "; nothing was written\n";
+        return false;
+      }
+  }
+  return true;
+}
+
 std::string SanitizeForPath(const std::string& s) {
   std::string out;
   out.reserve(s.size());
@@ -421,7 +443,8 @@ bool WriteMacsBedSummary(
       out << "projection_group_rows." << kv.first << "\t" << kv.second << "\n";
     }
   }
-  return true;
+  out.close();
+  return static_cast<bool>(out);
 }
 
 }  // namespace
@@ -1282,6 +1305,15 @@ int main(int argc, char** argv) {
           macs3_frag_summits_out = paired_bdg_prefix + "_summits.bed";
       }
     }
+    std::vector<std::string> inputs = treatment_files;
+    inputs.insert(inputs.end(), control_files.begin(), control_files.end());
+    inputs.push_back(input);
+    inputs.push_back(control);
+    if (!BedGraphPathsAreDistinct(
+            inputs, {macs3_frag_narrowpeak_out, macs3_frag_summits_out, profile_stages_path,
+                     paired_bdg_prefix + "_treat_pileup.bdg",
+                     paired_bdg_prefix + "_control_lambda.bdg"}))
+      return 2;
   }
   if (macs2 && macs310_subpeaks) {
     std::cerr << "--macs2 and --macs3-legacy-summits ask for the subpeaks of different programs; "
@@ -1574,7 +1606,24 @@ int main(int argc, char** argv) {
             ? PathJoin(outdir, SanitizeForPath(default_name) +
                                   "_chromap_macs_bed_summary.tsv")
             : macs_bed_summary;
-    if (bedgraph) bp.bedgraph_prefix = PeakFileStem(np, out_prefix);
+    if (bedgraph) {
+      bp.bedgraph_prefix = PeakFileStem(np, out_prefix);
+      if (!BedGraphPathsAreDistinct({bed_input, input, control},
+                                    {np, sm, summary, profile_stages_path,
+                                     bp.bedgraph_prefix + "_treat_pileup.bdg",
+                                     bp.bedgraph_prefix + "_control_lambda.bdg"}))
+        return 2;
+    }
+    // With -B the summary is written before the bedGraphs replace earlier ones,
+    // so that a summary that cannot be written leaves those alone.
+    bool summary_written = false;
+    if (bedgraph)
+      bp.before_bedgraphs = [&](const chromap::peaks::Macs3BedCallPeakStats& stats, std::string* message) {
+        summary_written = WriteMacsBedSummary(summary, JoinArgv(argc, argv), macs_profile, bed_input, np, sm,
+                                              bp, stats, have_projection ? &projection : nullptr);
+        if (!summary_written) *message = "Failed to write BED callpeak summary: " + summary;
+        return summary_written;
+      };
     bp.slocal_bp = macs_bed_slocal;
     bp.input_format = macs_input_format.empty() ? "BED" : macs_input_format;
     bp.scale_to_large = scale_to_large;
@@ -1583,7 +1632,7 @@ int main(int argc, char** argv) {
                    "MACS3 3.0.3 and 3.1.0 place the same summits\n";
     // The load-and-sort path serves the Signac profile, fragment projection,
     // the bedGraph diagnostics and an explicit request. Everything else
-    // streams.
+    // streams (SPEC_SINGLE_END.md).
     std::vector<std::string> load_sort_reasons;
     if (macs_bed_load_sort) load_sort_reasons.push_back("--macs-bed-load-sort");
     if (!macs_profile.empty()) load_sort_reasons.push_back("--macs-profile");
@@ -1668,6 +1717,7 @@ int main(int argc, char** argv) {
     }
     bed_profile_tags = st.total_tags;
     bed_profile_peaks = st.peak_count;
+    if (summary_written) return 0;
     if (!WriteMacsBedSummary(summary, JoinArgv(argc, argv), macs_profile,
                              bed_input, np, sm, bp, st,
                              have_projection ? &projection : nullptr)) {

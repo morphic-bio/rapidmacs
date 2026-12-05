@@ -33,9 +33,9 @@ class PooledBamInput {
     if (!header || !record_) Fail("cannot initialize BAM reader");
   }
 
-  void UseStream(htsThreadPool* pool) {
+  void UseStream(htsThreadPool* pool, bool borrow_blocks) {
     if (pool && hts_set_thread_pool(file.get(), pool) < 0) Fail("cannot attach inflate workers");
-    stream_.reset(new BamFixedReader(file->fp.bgzf));
+    stream_.reset(new BamFixedReader(file->fp.bgzf, -1, borrow_blocks));
   }
 
   bool Select(const hts_idx_t* index, const std::string* chromosome) {

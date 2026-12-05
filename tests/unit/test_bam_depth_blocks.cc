@@ -3,6 +3,8 @@
 #include <cassert>
 #include <cstdint>
 #include <limits>
+#include <random>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -31,6 +33,61 @@ static void CompareReads(const BamChromRuns& runs) {
     }
     assert(seen == expected.size());
   }
+
+  // Started after a coordinate, both readers continue with exactly the runs
+  // that end after it, each with its depth.
+  std::set<int64_t> starts = {std::numeric_limits<int64_t>::min() + 1, -10, -5, -4, -1, 0, 1};
+  for (const auto& run : expected)
+    for (int64_t d = -1; d <= 1; ++d) starts.insert(int64_t(run.first) + d);
+  for (const int64_t through : starts) {
+    size_t skip = 0;
+    while (skip < expected.size() && expected[skip].first <= through) ++skip;
+    BamDepthRuns seeked(runs, 0, through);
+    size_t seen = skip;
+    while (seeked.NextRaw(&end, &depth)) {
+      assert(seen < expected.size());
+      assert(end == expected[seen].first && depth == expected[seen].second);
+      ++seen;
+    }
+    assert(seen == expected.size());
+    BamDepthRuns blocked(runs, 0, through);
+    std::array<int32_t, 7> ends;
+    std::array<int64_t, 7> depths;
+    seen = skip;
+    while (const unsigned n = blocked.ReadBlock(ends.data(), depths.data(), 7)) {
+      for (unsigned i = 0; i < n; ++i, ++seen) {
+        assert(seen < expected.size());
+        assert(ends[i] == expected[seen].first && depths[i] == expected[seen].second);
+      }
+    }
+    assert(seen == expected.size());
+  }
+}
+
+// Random curves in several pieces with side corrections, including ties,
+// cancelling changes, large magnitudes and long gaps.
+static void RandomPieces(unsigned seed) {
+  std::mt19937 rng(seed);
+  BamChromRuns runs;
+  auto fill = [&](chromap::peaks::BamDepthCurve& curve, int32_t lo, int32_t hi, int count) {
+    int32_t p = lo;
+    for (int k = 0; k < count; ++k) {
+      p += 1 + int32_t(rng() % (rng() % 8 ? 20 : 5000));
+      if (p > hi) break;
+      int64_t change = int64_t(rng() % 9) - 4;
+      if (rng() % 50 == 0) change *= 100000;
+      curve.Append(p, change);
+    }
+  };
+  fill(runs.curves[0], 0, 100000, 400);
+  fill(runs.corrections[0], 0, 100000, 40);
+  CompareReads(runs);
+  for (int k = 0; k < 3; ++k) {
+    runs.pieces.emplace_back(new BamChromRuns);
+    fill(runs.pieces.back()->curves[0], k * 30000, (k + 1) * 30000 + 50, 300);
+    fill(runs.pieces.back()->corrections[0], k * 30000 - 20, k * 30000 + 20, 6);
+  }
+  CompareReads(runs);
 }
 
 int main() {
@@ -65,4 +122,6 @@ int main() {
   other.corrections[0].Append(127, -2);
   other.corrections[0].Append(128, 2);
   CompareReads(runs);
+
+  for (unsigned seed = 1; seed <= 20; ++seed) RandomPieces(seed);
 }

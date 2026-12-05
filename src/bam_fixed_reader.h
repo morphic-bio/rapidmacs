@@ -7,11 +7,13 @@
 
 namespace chromap {
 namespace peaks {
-// Each refill reads across BGZF block boundaries. Records can cross any number
-// of refills; only the 36 byte fixed prefix ever needs to be contiguous.
+// A record can span any number of BGZF blocks or buffered refills. Only
+// the 36-byte fixed prefix needs to be contiguous.
 class BamFixedReader {
  public:
-  explicit BamFixedReader(BGZF* file, int64_t limit = -1) : file_(file), limit_(limit) {}
+  explicit BamFixedReader(BGZF* file, int64_t limit = -1, bool borrow_blocks = false)
+      : file_(file), limit_(limit),
+        borrow_(borrow_blocks && limit < 0 && bgzf_compression(file) == 2) {}
   int Next(const bam_hdr_t* header, int32_t* tid, int32_t* pos, Fragment* f) {
     uint8_t prefix[36];
     const uint8_t* p;
@@ -47,6 +49,7 @@ class BamFixedReader {
 
  private:
   bool Refill() {
+    if (borrow_) return BorrowBlock();
     size_t wanted = bytes_.size();
     if (limit_ >= 0) {
       if (bgzf_tell(file_) == limit_) return false;
@@ -71,12 +74,35 @@ class BamFixedReader {
     cursor_ = bytes_.data();
     return n > 0;
   }
+  // Keep the HTS-owned block alive until Next consumes its final byte.
+  // Let htslib advance its virtual offset at the block boundary.
+  bool BorrowBlock() {
+    if (cursor_) {
+      const int skip = file_->block_length - file_->block_offset - 1;
+      file_->block_offset += skip;
+      file_->uncompressed_address += skip;
+      if (bgzf_getc(file_) < 0) {
+        failed_ = true;
+        return false;
+      }
+    }
+    const int first = bgzf_peek(file_);
+    if (first < 0) {
+      failed_ = first < -1 || file_->errcode != 0;
+      cursor_ = nullptr;
+      return false;
+    }
+    cursor_ = static_cast<const uint8_t*>(file_->uncompressed_block) + file_->block_offset;
+    available_ = file_->block_length - file_->block_offset;
+    return true;
+  }
   void Consume(size_t n) {
     cursor_ += n;
     available_ -= n;
   }
   BGZF* file_;
   int64_t limit_;
+  bool borrow_;
   std::array<uint8_t, 65536> bytes_;
   const uint8_t* cursor_ = nullptr;
   size_t available_ = 0;

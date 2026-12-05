@@ -4,6 +4,7 @@
 # TREATMENT, CONTROL, GOLDEN_DIR, and NAME before sourcing this file.
 
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="${REPO_ROOT}/bin/rapidmacs"
@@ -31,7 +32,7 @@ WORK="$(mktemp -d "/tmp/rapidmacs_${ASSAY}_smoke.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 
 echo "[smoke:${ASSAY}] BAMPE treatment/control parity ..."
-/usr/bin/time -v -o "${WORK}/time.log" "${CLI}" \
+timed "${WORK}/time.log" "${CLI}" \
   --preset "${PRESET}" -f BAMPE -t "${TREATMENT}" -c "${CONTROL}" \
   -g hs -q 0.05 -n "${NAME}" --out-prefix "${WORK}/candidate" \
   >"${WORK}/run.stdout" 2>"${WORK}/run.stderr"

@@ -7,6 +7,7 @@
 # For that, see tests/run_100k_macs3_frag_smoke.sh.
 
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCES[0]:-${BASH_SOURCE[0]}}")/.." && pwd)"
 FIXTURE_FRAGS="${FIXTURE_FRAGS:-${DATA_DIR:-${REPO_ROOT}/data}/pbmc_unsorted_3k_100k/fragments.tsv}"
@@ -35,7 +36,7 @@ trap 'rm -rf "${WORK}"' EXIT
 RSS_CEILING_KB="${RSS_CEILING_KB:-262144}"
 
 echo "[smoke:legacy-streaming] running rapidmacs --out-prefix on 100K fixture ..."
-/usr/bin/time -v -o "${WORK}/time.log" "${CLI}" \
+timed "${WORK}/time.log" "${CLI}" \
   -i "${FIXTURE_FRAGS}" \
   --out-prefix "${WORK}/candidate" \
   --bin-width 50 --ext-size 150 --local-window 200 \

@@ -165,6 +165,8 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
     if (fp_ != nullptr) bgzf_close(fp_);
   }
 
+  std::string InputPath() const override { return path_; }
+
   bool Next(FragmentRecord* out) override {
     if (cursor_ >= delivered_.size()) {
       if (!LoadBatch()) return false;

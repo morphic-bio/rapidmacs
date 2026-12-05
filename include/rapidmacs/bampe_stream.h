@@ -30,8 +30,41 @@ struct BamDepthCurve {
   int32_t first = 0, last = 0, encoded_pos = 0;
   bool touched = false;
   void Append(int32_t pos, int64_t change);
+  // Decoder state after a prefix of the changes: the byte offset and count of
+  // the changes left, the coordinate of the last change read (or `first`), and
+  // the sum of the changes read.
+  struct Position {
+    size_t offset = 0, left = 0;
+    int64_t pos = 0, sum = 0;
+  };
+  Position Start() const {
+    Position at;
+    at.left = changes;
+    at.pos = first;
+    return at;
+  }
+  // The state after every change at or before `through`.
+  Position Skip(int64_t through) const;
+  template <class Put>
+  static void EncodeChange(uint64_t gap, int64_t change, Put put) {
+    auto varint = [&](uint64_t value) {
+      while (value >= 128) {
+        put(uint8_t(value) | 128);
+        value >>= 7;
+      }
+      put(uint8_t(value));
+    };
+    const uint64_t magnitude_minus_one = change < 0 ? uint64_t(-(change + 1)) : uint64_t(change - 1);
+    const uint8_t tag = uint8_t((std::min<uint64_t>(gap, 15) << 4) |
+                                (std::min<uint64_t>(magnitude_minus_one, 7) << 1) |
+                                unsigned(change < 0));
+    put(tag);
+    if (gap >= 15) varint(gap - 15);
+    if (magnitude_minus_one >= 7) varint(magnitude_minus_one - 7);
+  }
   struct Cursor {
     explicit Cursor(const BamDepthCurve& curve);
+    Cursor(const BamDepthCurve& curve, const Position& at);
     bool Next(int32_t* pos, int64_t* change) {
       if (!left_) return false;
       --left_;
@@ -88,12 +121,33 @@ struct BamChromRuns {
 struct BamFragmentTotals {
   int64_t count = 0, bases = 0;
 };
+// The files a track was read from, by device and inode, so that no output
+// replaces one of them.
+struct BamInputFile {
+  std::string path;
+  uint64_t device = 0, inode = 0;
+};
 struct BamStreamTracks {
   std::map<std::string, BamChromRuns> chroms;
+  std::vector<BamInputFile> inputs;
   FragmentInputStats stats;
   uint64_t released_coordinates = 0, queued_bytes = 0;
   uint64_t producer_wait_ns = 0, consumer_idle_ns = 0;
   int64_t retained_bp = 0, long_pairs = 0, late_pairs = 0, joint_pairs = 0, shared_edge_pairs = 0;
+};
+
+// Declared at the start of a reader, it records the reader's regular input
+// files in `tracks` when the reader returns.
+class BamInputRecorder {
+ public:
+  BamInputRecorder(const std::vector<std::string>& paths, BamStreamTracks* tracks);
+  ~BamInputRecorder() {
+    if (tracks_) tracks_->inputs = std::move(inputs_);
+  }
+
+ private:
+  BamStreamTracks* tracks_;
+  std::vector<BamInputFile> inputs_;
 };
 
 enum class BamStreamResult { ok, unsorted, error };

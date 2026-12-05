@@ -1377,6 +1377,7 @@ SingleEndStreamStatus StreamBed(const std::string& path, const SingleEndStreamPa
 SingleEndStreamStatus StreamSingleEndBed(const std::string& path,
                                          const SingleEndStreamParams& params,
                                          SingleEndStream* out, std::string* error) {
+  const BamInputRecorder record({path}, out ? &out->tracks : nullptr);
   *out = SingleEndStream();
   if (!ValidParams(params, error)) return SingleEndStreamStatus::error;
   bool again = false;
@@ -1393,6 +1394,7 @@ SingleEndStreamStatus StreamSingleEndBed(const std::string& path,
 SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
                                          const SingleEndStreamParams& params,
                                          SingleEndStream* out, std::string* error) {
+  const BamInputRecorder record({path}, out ? &out->tracks : nullptr);
   *out = SingleEndStream();
   if (!ValidParams(params, error)) return SingleEndStreamStatus::error;
   std::vector<PieceResult> pieces;

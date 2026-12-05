@@ -154,6 +154,7 @@ class WorkerHistogram {
       if (kh_exist(table_, i)) visit(kh_key(table_, i), kh_value(table_, i));
     }
   }
+  size_t size() const { return kh_size(table_); }
 
  private:
   khash_t(score_bp)* table_;
@@ -332,7 +333,9 @@ struct Chromosome {
   static constexpr unsigned kPairsPerTask = 512;
   std::vector<uint32_t> task_ends;
   size_t rows = 0, changes = 0, index_bytes = 0;
-  int32_t previous = 0;
+  // A piece of a chromosome begins after `start`, where the previous piece's
+  // last row ends. Rows are written relative to `previous`, which starts there.
+  int32_t start = 0, previous = 0;
   PairCursor cursor;
   uint64_t previous_key = 0;
 
@@ -367,7 +370,7 @@ struct Chromosome {
 
   template<class Visit>
   void ForEach(Visit visit) const {
-    DecodeRows(0, data.size(), rows, 0, PairCursor(), visit);
+    DecodeRows(0, data.size(), rows, start, PairCursor(), visit);
   }
 
   template<class Pass, class Visit>

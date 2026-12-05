@@ -6,12 +6,16 @@
 #include "chrom_order.h"
 #include "macs3_control_scales.h"
 #include "macs3_q_rank.h"
-#include "float_bp_table.h"
+#include "path_identity.h"
+#include "staged_files.h"
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <omp.h>
 namespace chromap {
 namespace peaks {
@@ -112,7 +116,8 @@ bool ConfigureScoring(const BamStreamTracks& treatment, const BamStreamTracks* c
 // independently of the other curve and of pair-dictionary lookups.
 class BufferedDepthRuns {
  public:
-  BufferedDepthRuns(const BamChromRuns& chrom, unsigned field) : input_(chrom, field) {}
+  BufferedDepthRuns(const BamChromRuns& chrom, unsigned field, int64_t through)
+      : input_(chrom, field, through) {}
   bool Advance() {
     if (i_ == used_) {
       used_ = 0;
@@ -134,14 +139,25 @@ class BufferedDepthRuns {
   unsigned i_ = 0, used_ = 0;
 };
 
+// Compaction can split a chromosome into pieces. A piece starts after `from`,
+// a treatment run end where the previous piece's last row ends, and stops
+// after the first treatment run end at or past `until`. Every curve changes
+// value only at its run ends, so the row boundaries of the whole chromosome
+// include every treatment run end, and the pieces together write exactly the
+// rows of one pass: the same coordinates, pairs and summit flags.
+struct JoinRange {
+  int64_t from = BamDepthRuns::kFromStart, until = INT64_MAX;
+};
+
 // The number of normalized curves is fixed for the whole chromosome.
 template <unsigned Fields>
 void JoinScaledCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScoring& scoring,
-                      bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index) {
+                      bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index,
+                      const JoinRange& range) {
   std::array<std::unique_ptr<BufferedDepthRuns>, Fields> input;
-  input[0].reset(new BufferedDepthRuns(tr, 0));
+  input[0].reset(new BufferedDepthRuns(tr, 0, range.from));
   for (unsigned i = 1; i < Fields; ++i)
-    input[i].reset(new BufferedDepthRuns(cr ? *cr : tr, cr ? i - 1 : i));
+    input[i].reset(new BufferedDepthRuns(cr ? *cr : tr, cr ? i - 1 : i, range.from));
   std::array<float, Fields> normalized, ahead;
   std::array<int32_t, Fields> end, ahead_end;
   std::array<bool, Fields> have_ahead{};
@@ -171,7 +187,7 @@ void JoinScaledCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamS
   for (unsigned i = 0; i < Fields; ++i)
     if (!advance(i)) return;
 
-  int32_t previous = 0;
+  int32_t previous = joined->previous;
   for (;;) {
     const int32_t p = *std::min_element(end.begin(), end.end());
     if (p > previous) {
@@ -180,6 +196,7 @@ void JoinScaledCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamS
       joined->Add(p, bam_pairs::Key(normalized[0], b), parity, index);
       previous = p;
     }
+    if (p == end[0] && p >= range.until) return;
     for (unsigned i = 0; i < Fields; ++i)
       if (p == end[i] && !advance(i)) return;
   }
@@ -191,9 +208,9 @@ struct ScaledRun { int32_t end; float level; };
 
 class ScaledRunBlock {
  public:
-  ScaledRunBlock(const BamChromRuns& runs, unsigned field, float scale, bool join_equal = false,
-                 float floor = 0.f)
-      : input_(runs, field), scale_(scale), floor_(floor), join_equal_(join_equal) {}
+  ScaledRunBlock(const BamChromRuns& runs, unsigned field, int64_t through, float scale,
+                 bool join_equal = false, float floor = 0.f)
+      : input_(runs, field, through), scale_(scale), floor_(floor), join_equal_(join_equal) {}
   bool Ready() {
     if (cursor != limit) return true;
     if (join_equal_) return ReadyJoined();
@@ -247,14 +264,15 @@ class ScaledRunBlock {
 };
 
 void JoinFourBlocks(const BamChromRuns& tr, const BamChromRuns& cr, const BamScoring& scoring,
-                    bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index) {
+                    bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index,
+                    const JoinRange& range) {
   const auto window = [&](unsigned field) {
-    return ScaledRunBlock(cr, field, scoring.scale[field + 1], scoring.join_equal_windows,
-                          scoring.floor);
+    return ScaledRunBlock(cr, field, range.from, scoring.scale[field + 1],
+                          scoring.join_equal_windows, scoring.floor);
   };
-  ScaledRunBlock treatment(tr, 0, scoring.scale[0]), local(window(0)), small(window(1)),
-                 large(window(2));
-  int32_t previous = 0;
+  ScaledRunBlock treatment(tr, 0, range.from, scoring.scale[0]), local(window(0)),
+      small(window(1)), large(window(2));
+  int32_t previous = joined->previous;
   while (treatment.Ready() && local.Ready() && small.Ready() && large.Ready()) {
     const int32_t stop = std::min(std::min(treatment.limit[-1].end, local.limit[-1].end),
                                   std::min(small.limit[-1].end, large.limit[-1].end));
@@ -267,6 +285,7 @@ void JoinFourBlocks(const BamChromRuns& tr, const BamChromRuns& cr, const BamSco
         joined->Add(p, bam_pairs::Key(t->level, b), parity, index);
         previous = p;
       }
+      if (t->end == p && p >= range.until) return;
       t += t->end == p;
       d += d->end == p;
       s += s->end == p;
@@ -279,17 +298,35 @@ void JoinFourBlocks(const BamChromRuns& tr, const BamChromRuns& cr, const BamSco
   }
 }
 
+// The first treatment run end at or after `target`.
+bool TreatmentEndFrom(const BamChromRuns& tr, int64_t target, int32_t* end) {
+  BamDepthRuns probe(tr, 0, target - 1);
+  int64_t depth;
+  return probe.NextRaw(end, &depth);
+}
+
+// `from` and `until` of a piece are target coordinates; the piece starts and
+// stops at the first treatment run end at or after each.
 void JoinBamCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScoring& scoring,
-                   bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index) {
+                   bool parity, bam_pairs::Chromosome* joined, bam_pairs::PairIndex& index,
+                   JoinRange range) {
   index.Clear();
+  if (range.from != BamDepthRuns::kFromStart) {
+    int32_t start;
+    // No treatment run ends from here on, or the next piece starts at the
+    // same run end: the previous piece wrote every row up to it.
+    if (!TreatmentEndFrom(tr, range.from, &start) || start >= range.until) return;
+    range.from = start;
+    joined->start = joined->previous = start;
+  }
   const unsigned n = scoring.fields;
   if (n == 2 && !scoring.join_equal_windows) {
     // Each normalized value stays valid until its own raw run ends.
-    BufferedDepthRuns treat(tr, 0), back(cr ? *cr : tr, cr ? 0 : 1);
+    BufferedDepthRuns treat(tr, 0, range.from), back(cr ? *cr : tr, cr ? 0 : 1, range.from);
     if (!treat.Advance() || !back.Advance()) return;
     float t = float(treat.depth()) * scoring.scale[0];
     float b = std::max(scoring.floor, float(back.depth()) * scoring.scale[1]);
-    int32_t previous = 0;
+    int32_t previous = joined->previous;
     for (;;) {
       const int32_t p = std::min(treat.end(), back.end());
       if (p > previous) {
@@ -301,7 +338,7 @@ void JoinBamCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScor
         previous = p;
       }
       if (treat.end() == p) {
-        if (!treat.Advance()) return;
+        if (p >= range.until || !treat.Advance()) return;
         t = float(treat.depth()) * scoring.scale[0];
       }
       if (back.end() == p) {
@@ -310,11 +347,11 @@ void JoinBamCurves(const BamChromRuns& tr, const BamChromRuns* cr, const BamScor
       }
     }
   }
-  if (n == 4 && cr) JoinFourBlocks(tr, *cr, scoring, parity, joined, index);
-  else if (n == 4) JoinScaledCurves<4>(tr, cr, scoring, parity, joined, index);
-  else if (n == 3) JoinScaledCurves<3>(tr, cr, scoring, parity, joined, index);
-  else if (n == 2) JoinScaledCurves<2>(tr, cr, scoring, parity, joined, index);
-  else JoinScaledCurves<1>(tr, cr, scoring, parity, joined, index);
+  if (n == 4 && cr) JoinFourBlocks(tr, *cr, scoring, parity, joined, index, range);
+  else if (n == 4) JoinScaledCurves<4>(tr, cr, scoring, parity, joined, index, range);
+  else if (n == 3) JoinScaledCurves<3>(tr, cr, scoring, parity, joined, index, range);
+  else if (n == 2) JoinScaledCurves<2>(tr, cr, scoring, parity, joined, index, range);
+  else JoinScaledCurves<1>(tr, cr, scoring, parity, joined, index, range);
 }
 
 // Fold identical keys from different chromosomes into their first dictionary
@@ -467,27 +504,100 @@ float ScorePair(bam_pairs::Chromosome& chrom, uint32_t i, float pseudocount,
   return score;
 }
 
-bool BuildPairScores(const std::vector<size_t>& order, int threads, const BamScoring& scoring,
+// Sort chunks on separate threads, then merge neighbouring chunks in rounds.
+template <class T, class Less>
+void ParallelSort(std::vector<T>& v, int threads, Less less) {
+  const size_t n = v.size(), parts = size_t(std::max(1, threads));
+  if (parts == 1 || n < (size_t(1) << 16)) {
+    std::sort(v.begin(), v.end(), less);
+    return;
+  }
+  std::vector<size_t> bounds(parts + 1);
+  for (size_t i = 0; i <= parts; ++i) bounds[i] = n / parts * i + std::min(i, n % parts);
+#pragma omp parallel for num_threads(threads) schedule(static, 1)
+  for (size_t i = 0; i < parts; ++i)
+    std::sort(v.begin() + bounds[i], v.begin() + bounds[i + 1], less);
+  std::vector<T> merged(n);
+  for (size_t width = 1; width < parts; width *= 2) {
+#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
+    for (size_t i = 0; i < parts; i += 2 * width) {
+      const size_t lo = bounds[i], mid = bounds[std::min(i + width, parts)],
+                   hi = bounds[std::min(i + 2 * width, parts)];
+      std::merge(v.begin() + lo, v.begin() + mid, v.begin() + mid, v.begin() + hi,
+                 merged.begin() + lo, less);
+    }
+    v.swap(merged);
+  }
+}
+
+struct RankedScore {
+  int64_t bp;
+  float p, q;
+};
+
+// Every distinct score, highest first, with its base pairs summed over the
+// workers. Scores are told apart by their bits, so +0 and -0 stay separate.
+void SortScoreCounts(std::vector<bam_pairs::WorkerHistogram>& locals, int threads,
+                     std::vector<RankedScore>* out) {
+  std::vector<size_t> offsets(locals.size() + 1, 0);
+  for (size_t w = 0; w < locals.size(); ++w) offsets[w + 1] = offsets[w] + locals[w].size();
+  std::vector<RankedScore> all(offsets.back());
+#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
+  for (size_t w = 0; w < locals.size(); ++w) {
+    size_t i = offsets[w];
+    locals[w].ForEach([&](uint32_t bits, int64_t bp) { all[i++] = {bp, AsFloat(bits), 0.f}; });
+  }
+  locals.clear();
+  ParallelSort(all, threads, [](const RankedScore& a, const RankedScore& b) {
+    return a.p > b.p || (a.p == b.p && FloatBits(a.p) < FloatBits(b.p));
+  });
+  size_t kept = 0;
+  for (size_t i = 0; i < all.size(); ++i) {
+    if (kept && FloatBits(all[kept - 1].p) == FloatBits(all[i].p))
+      all[kept - 1].bp += all[i].bp;
+    else
+      all[kept++] = all[i];
+  }
+  all.resize(kept);
+  out->swap(all);
+}
+
+// One piece of one chromosome for compaction; see JoinRange.
+struct ChromPiece {
+  size_t chrom;
+  JoinRange range;
+};
+
+bool BuildPairScores(const std::vector<ChromPiece>& pieces, const std::vector<size_t>& order,
+                     int threads, const BamScoring& scoring,
                      const Macs3FragPeakPipelineParams& pr,
                      const std::vector<BamChromRuns*>& treatment_runs,
                      const std::vector<BamChromRuns*>& control_runs,
-                     std::vector<bam_pairs::Chromosome>& chroms, FloatBpTable& hist,
+                     std::vector<bam_pairs::Chromosome>& chroms,
+                     std::vector<RankedScore>* descending,
                      StageProfileCollector* profile, std::string* error) {
   const size_t n = order.size();
   auto tick = StageProfileCollector::Now();
   std::string failure;
+  // A chromosome's runs are released when its last piece has been joined.
+  std::vector<std::atomic<size_t>> unjoined(treatment_runs.size());
+  for (auto& count : unjoined) count = 0;
+  for (const auto& piece : pieces) ++unjoined[piece.chrom];
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
   for (size_t j = 0; j < n; ++j) {
-    const size_t i = order[j];
+    const auto& piece = pieces[order[j]];
+    const size_t i = piece.chrom;
     try {
       bam_pairs::PairIndex index;
       JoinBamCurves(*treatment_runs[i], control_runs[i], scoring, pr.byte_parity_summits,
-                    &chroms[i], index);
-      *treatment_runs[i] = BamChromRuns();
-      if (control_runs[i]) *control_runs[i] = BamChromRuns();
+                    &chroms[order[j]], index, piece.range);
     } catch (const std::exception& e) {
 #pragma omp critical(bam_failure)
       failure = e.what();
+    }
+    if (--unjoined[i] == 0) {
+      *treatment_runs[i] = BamChromRuns();
+      if (control_runs[i]) *control_runs[i] = BamChromRuns();
     }
   }
   if (!failure.empty()) {
@@ -620,14 +730,14 @@ bool BuildPairScores(const std::vector<size_t>& order, int threads, const BamSco
     }
     std::vector<int64_t>().swap(chrom.bp);
   }
-  // Grow the genome-wide table after releasing the per-chromosome counts.
-  for (auto& local : locals)
-    local.ForEach([&](uint32_t key, int64_t bp) { hist.Add(key, bp); });
+  // Merge the workers' counts after releasing the per-chromosome counts.
+  SortScoreCounts(locals, threads, descending);
   now = StageProfileCollector::Now();
   if (profile) {
     profile->Record("pair_group_counts", tick, grouped, pairs, evaluations, 0, "exact_genome_pairs");
     profile->Record("pair_evaluate", grouped, evaluated, evaluations, evaluations, 0, "poisson_once_per_pair");
-    profile->Record("pair_merge_histograms", evaluated, now, evaluations, hist.size(), 0, "base_pair_counts");
+    profile->Record("pair_merge_histograms", evaluated, now, evaluations, descending->size(), 0,
+                    "sorted_base_pair_counts");
     profile->Record("score_histogram", tick, now, changes, evaluations, bytes, "inclusive_after_compaction");
     fprintf(stderr, "[RapidMACS] changed_runs=%llu index_bytes=%llu chromosome_pairs=%llu "
                     "max_chromosome_pairs=%llu distinct_genome_pairs=%llu\n",
@@ -636,12 +746,96 @@ bool BuildPairScores(const std::vector<size_t>& order, int threads, const BamSco
   }
   return true;
 }
+
+// The largest coordinate any curve of the chromosome reaches.
+int64_t CurveSpan(const BamChromRuns& c) {
+  int64_t last = c.reference_length;
+  for (size_t i = 0; i < 4; ++i)
+    for (const auto* curve : {&c.curves[i], &c.corrections[i]})
+      if (curve->touched) last = std::max<int64_t>(last, curve->last);
+  for (const auto& piece : c.pieces) last = std::max(last, CurveSpan(*piece));
+  return last;
+}
+
+// Compaction joins a chromosome's curves in one pass. A chromosome holding more
+// than one thread's share of the work would set the stage's wall time, so it is
+// cut into pieces of at most about one share at evenly spaced target
+// coordinates. Each piece keeps its own pair dictionary, so pieces cost memory:
+// pieces of half a share added 8% to the working memory of a call with 759
+// million fragments.
+// Chromosome i becomes pieces first_piece[i] up to first_piece[i + 1].
+std::vector<ChromPiece> PlanCompactionPieces(const std::vector<BamChromRuns*>& treatment_runs,
+                                             const std::vector<size_t>& work, int threads,
+                                             std::vector<size_t>* first_piece) {
+  constexpr int64_t kMinPieceBp = 1000000;
+  constexpr size_t kMaxPieces = 64;
+  // For tests: cut every chromosome into pieces of about this many bases.
+  int64_t fixed = 0;
+  if (const char* env = std::getenv("RAPIDMACS_COMPACT_PIECE_BP"))
+    fixed = std::max<long long>(0, std::atoll(env));
+  const double total = std::accumulate(work.begin(), work.end(), 0.0);
+  std::vector<ChromPiece> pieces;
+  first_piece->assign(1, 0);
+  for (size_t i = 0; i < work.size(); ++i) {
+    const int64_t span = CurveSpan(*treatment_runs[i]);
+    size_t k = 1;
+    if (fixed > 0) {
+      k = size_t(std::min<int64_t>(4096, std::max<int64_t>(1, span / fixed)));
+    } else if (threads > 1 && double(work[i]) * threads > total) {
+      k = size_t(std::ceil(double(work[i]) * threads / total));
+      k = std::min(std::min(k, kMaxPieces), size_t(std::max<int64_t>(1, span / kMinPieceBp)));
+    }
+    for (size_t j = 0; j < k; ++j) {
+      ChromPiece piece{i, JoinRange()};
+      if (j) piece.range.from = std::max<int64_t>(1, span * int64_t(j) / int64_t(k));
+      if (j + 1 < k) piece.range.until = std::max<int64_t>(1, span * int64_t(j + 1) / int64_t(k));
+      pieces.push_back(piece);
+    }
+    first_piece->push_back(pieces.size());
+  }
+  return pieces;
+}
+
+// Macs3QRank::Add over the scores in order. Each worker computes the raw q of
+// a block from the rank before the block; the running minimum follows in order.
+// Rounding to float is monotone, so the minimum of the rounded values is the
+// rounded minimum that Add returns.
+void AssignQValues(const Macs3QRank& rank, int threads, std::vector<RankedScore>* scores) {
+  auto& d = *scores;
+  const size_t n = d.size();
+  const size_t parts = threads > 1 && n >= (size_t(1) << 16) ? size_t(threads) : 1;
+  std::vector<size_t> bounds(parts + 1);
+  for (size_t i = 0; i <= parts; ++i) bounds[i] = n / parts * i + std::min(i, n % parts);
+  std::vector<int64_t> before(parts + 1, 0);
+  before[0] = 1;
+#pragma omp parallel for num_threads(int(parts)) schedule(static, 1)
+  for (size_t c = 0; c < parts; ++c) {
+    int64_t sum = 0;
+    for (size_t i = bounds[c]; i < bounds[c + 1]; ++i) sum += d[i].bp;
+    before[c + 1] = sum;
+  }
+  for (size_t c = 0; c < parts; ++c) before[c + 1] += before[c];
+#pragma omp parallel for num_threads(int(parts)) schedule(static, 1)
+  for (size_t c = 0; c < parts; ++c) {
+    int64_t r = before[c];
+    for (size_t i = bounds[c]; i < bounds[c + 1]; ++i) {
+      d[i].q = float(rank.Raw(d[i].p, r));
+      r += d[i].bp;
+    }
+  }
+  float previous = std::numeric_limits<float>::infinity();
+  for (auto& entry : d) {
+    previous = std::max(0.f, std::min(entry.q, previous));
+    entry.q = previous;
+  }
+}
 // MACS3 3.1.0 CallPeakUnit.__write_bedGraph_for_a_chromosome (read 2026-12-01).
 // Each track compares against its own last emitted level before rounding.
 // The compact pair track already ends at the last shared scoring coordinate.
 struct BedGraphRun {
   int32_t start = 0;
   float value = 0.f;
+  int64_t rows = 0;
 
   bool Append(FILE* file, const char* name, int32_t lo, float level) {
     if (lo && std::abs(value - level) <= 1e-5) return true;
@@ -651,50 +845,72 @@ struct BedGraphRun {
     return true;
   }
 
-  bool Finish(FILE* file, const char* name, int32_t end) const {
+  bool Finish(FILE* file, const char* name, int32_t end) {
+    ++rows;
     return std::fprintf(file, "%s\t%d\t%d\t%.5f\n", name, start, end, value) >= 0;
   }
 };
 
+bool IsFile(const std::string& path, const BamInputFile& in) {
+  struct stat st;
+  return !path.empty() && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+         uint64_t(st.st_dev) == in.device && uint64_t(st.st_ino) == in.inode;
+}
+
+// Chromosome i is pieces[first_piece[i]] up to pieces[first_piece[i + 1]], in order.
 bool WritePairBedGraphs(const std::vector<std::string>& names,
-                        const std::vector<bam_pairs::Chromosome>& chroms,
-                        const std::string& prefix, std::string* error) {
+                        const std::vector<bam_pairs::Chromosome>& pieces,
+                        const std::vector<size_t>& first_piece,
+                        const std::string& prefix, StagedFiles* staged, int64_t* rows,
+                        int64_t* bytes, std::string* error) {
   error->clear();
   const std::array<std::string, 2> paths = {
       prefix + "_treat_pileup.bdg", prefix + "_control_lambda.bdg"};
-  using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
-  File treat(std::fopen(paths[0].c_str(), "w"), &std::fclose);
-  if (!treat) {
-    *error = "Cannot open bedGraph: " + paths[0];
-    return false;
-  }
-  File control(std::fopen(paths[1].c_str(), "w"), &std::fclose);
+  FILE* const treat = staged->Open(paths[0]);
+  FILE* const control = treat ? staged->Open(paths[1]) : nullptr;
   if (!control) {
-    *error = "Cannot open bedGraph: " + paths[1];
+    *error = "Cannot open bedGraph: " + paths[treat ? 1 : 0];
     return false;
   }
   for (size_t i = 0; i < names.size(); ++i) {
     const char* name = names[i].c_str();
-    const auto& chrom = chroms[i];
     BedGraphRun t, c;
     int32_t end = 0;
-    chrom.ForEach([&](int32_t lo, int32_t hi, uint32_t id, bool changed, bool) {
-      end = hi;
-      if (!changed || !error->empty()) return;
-      const uint64_t pair = chrom.keys[id];
-      if (!t.Append(treat.get(), name, lo, AsFloat(pair >> 32))) *error = "Cannot write " + paths[0];
-      if (!c.Append(control.get(), name, lo, AsFloat(uint32_t(pair)))) *error = "Cannot write " + paths[1];
-    });
+    // A piece's first row is a change even when its pair continues the
+    // previous piece's; the level comparison then extends the current line.
+    for (size_t k = first_piece[i]; k < first_piece[i + 1]; ++k) {
+      const auto& chrom = pieces[k];
+      chrom.ForEach([&](int32_t lo, int32_t hi, uint32_t id, bool changed, bool) {
+        end = hi;
+        if (!changed || !error->empty()) return;
+        const uint64_t pair = chrom.keys[id];
+        if (!t.Append(treat, name, lo, AsFloat(pair >> 32))) *error = "Cannot write " + paths[0];
+        if (!c.Append(control, name, lo, AsFloat(uint32_t(pair)))) *error = "Cannot write " + paths[1];
+      });
+      if (!error->empty()) return false;
+    }
+    if (end && !t.Finish(treat, name, end)) *error = "Cannot write " + paths[0];
+    if (end && !c.Finish(control, name, end)) *error = "Cannot write " + paths[1];
     if (!error->empty()) return false;
-    if (end && !t.Finish(treat.get(), name, end)) *error = "Cannot write " + paths[0];
-    if (end && !c.Finish(control.get(), name, end)) *error = "Cannot write " + paths[1];
-    if (!error->empty()) return false;
+    *rows += t.rows + c.rows;
   }
-  if (std::fclose(treat.release()) != 0) *error = "Cannot close " + paths[0];
-  if (std::fclose(control.release()) != 0) *error = "Cannot close " + paths[1];
-  return error->empty();
+  return staged->Close(bytes, error);
 }
 }  // namespace
+
+BamInputRecorder::BamInputRecorder(const std::vector<std::string>& paths, BamStreamTracks* tracks)
+    : tracks_(tracks) {
+  if (!tracks_) return;
+  for (const auto& path : paths) {
+    struct stat st;
+    if (path.empty() || !InputStat(path, &st) || !S_ISREG(st.st_mode)) continue;
+    BamInputFile in;
+    in.path = path;
+    in.device = st.st_dev;
+    in.inode = st.st_ino;
+    inputs_.push_back(in);
+  }
+}
 
 bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
                         const Macs3FragPeakPipelineParams& pr, const std::string& narrowpeak,
@@ -707,6 +923,31 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
       treatment->stats.fragments_retained <= 0) {
     *error = "invalid parameters for BAM peak calling";
     return false;
+  }
+  if (!pr.bedgraph_prefix.empty()) {
+    const std::string treat = pr.bedgraph_prefix + "_treat_pileup.bdg";
+    const std::string lambda = pr.bedgraph_prefix + "_control_lambda.bdg";
+    for (const auto& output : {narrowpeak, summits, treat, lambda})
+      for (const auto* tracks : {static_cast<const BamStreamTracks*>(treatment),
+                                 static_cast<const BamStreamTracks*>(control)})
+        for (const auto& in : tracks ? tracks->inputs : std::vector<BamInputFile>())
+          if (IsFile(output, in)) {
+            *error = "the output " + output + " is also the input " + in.path + "; nothing was written";
+            return false;
+          }
+    if (SameFile(narrowpeak, summits)) {
+      *error = "the narrowPeak and summits would be written to the same file: " + narrowpeak;
+      return false;
+    }
+    for (const auto& peaks : {narrowpeak, summits})
+      if (SameFile(peaks, treat) || SameFile(peaks, lambda)) {
+        *error = "a peak file and a bedGraph would be written to the same file: " + peaks;
+        return false;
+      }
+    if (SameFile(treat, lambda)) {
+      *error = "both bedGraphs would be written to the same file: " + treat;
+      return false;
+    }
   }
   const auto count = treatment->stats.fragments_retained;
   BamScoring scoring;
@@ -733,49 +974,49 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
   }
   const size_t n = names.size();
   const int threads = std::max(1, std::min<int>(pr.peak_caller_threads, n));
-  const auto order = LargestFirstOrder(n, [&](size_t i) {
-    return TotalDepthChanges(*treatment_runs[i]) +
-           (control ? TotalDepthChanges(*control_runs[i]) : 0);
-  });
-  if (n > UINT32_MAX) {
+  std::vector<size_t> work(n);
+  for (size_t i = 0; i < n; ++i)
+    work[i] = TotalDepthChanges(*treatment_runs[i]) +
+              (control ? TotalDepthChanges(*control_runs[i]) : 0);
+  const auto order = LargestFirstOrder(n, [&](size_t i) { return work[i]; });
+  std::vector<size_t> first_piece;
+  const auto pieces = PlanCompactionPieces(treatment_runs, work, pr.peak_caller_threads,
+                                           &first_piece);
+  if (pieces.size() > UINT32_MAX) {
     *error = "too many chromosomes for the pair dictionary";
     return false;
   }
-  std::vector<bam_pairs::Chromosome> chroms(n);
-  FloatBpTable hist(1 << 15);
-  if (!BuildPairScores(order, threads, scoring, pr, treatment_runs, control_runs,
-                       chroms, hist, profile, error)) return false;
+  const auto piece_order = LargestFirstOrder(pieces.size(), [&](size_t k) {
+    const size_t c = pieces[k].chrom;
+    return work[c] / (first_piece[c + 1] - first_piece[c]);
+  });
+  const int piece_threads = std::max(1, std::min<int>(pr.peak_caller_threads, pieces.size()));
+  if (profile && pieces.size() > n)
+    fprintf(stderr, "[RapidMACS] compaction_pieces=%zu chromosomes=%zu\n", pieces.size(), n);
+  std::vector<bam_pairs::Chromosome> chroms(pieces.size());
+  std::vector<RankedScore> descending;
+  if (!BuildPairScores(pieces, piece_order, piece_threads, scoring, pr, treatment_runs,
+                       control_runs, chroms, &descending, profile, error)) return false;
+  // Replaces earlier tracks only after the peaks are written.
+  StagedFiles staged;
   if (!pr.bedgraph_prefix.empty()) {
     auto start = StageProfileCollector::Now();
-    if (!WritePairBedGraphs(names, chroms, pr.bedgraph_prefix, error)) return false;
+    int64_t rows = 0, bytes = 0;
+    if (!WritePairBedGraphs(names, chroms, first_piece, pr.bedgraph_prefix, &staged, &rows,
+                            &bytes, error)) return false;
     if (profile)
-      profile->Record("write_bedgraphs", start, StageProfileCollector::Now(), n, 2, 0,
+      profile->Record("write_bedgraphs", start, StageProfileCollector::Now(), n, rows, bytes,
                       "compact_treatment_and_lambda");
   }
   auto tick = StageProfileCollector::Now();
   std::string failure;
-  struct RankedScore {
-    int64_t bp;
-    float p, q;
-  };
-  std::vector<RankedScore> descending;
-  descending.reserve(hist.size());
   int64_t total = 0;
-  hist.ForEach([&](uint32_t key, int64_t bp) {
-    float p;
-    std::memcpy(&p, &key, sizeof(p));
-    descending.push_back({bp, p, 0.f});
-    total += bp;
-  });
-  hist = FloatBpTable(0);
-  std::sort(descending.begin(), descending.end(),
-            [](const RankedScore& a, const RankedScore& b) { return a.p > b.p; });
-  Macs3QRank rank(total, true);
+  for (const auto& entry : descending) total += entry.bp;
+  const Macs3QRank rank(total, true);
+  AssignQValues(rank, piece_threads, &descending);
   double threshold = std::numeric_limits<double>::infinity();
-  for (auto& entry : descending) {
-    entry.q = rank.Add(entry.p, entry.bp);
+  for (const auto& entry : descending)
     if (entry.q > cutoff) threshold = entry.p;
-  }
   auto now = StageProfileCollector::Now();
   if (profile)
     profile->Record("score_build_pqtable", tick, now, count, descending.size(), 0,
@@ -788,14 +1029,18 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
   for (size_t k = 0; k < order.size(); ++k) {
     const size_t i = order[k];
     try {
+      // One open region continues through the chromosome's pieces in order.
       PassingBamRegion region(names[i], pr, &by_chrom[i]);
-      auto& chrom = chroms[i];
       const auto pass = [&](float score) { return qmode ? score >= threshold : score > cutoff; };
-      chrom.ForEachPassing(scoring.scale[0], pass, [&](int32_t lo, int32_t hi, uint32_t id, bool summit) {
-        const uint64_t key = chrom.keys[id];
-        region.Add(lo, hi, chrom.scores[id], AsFloat(key >> 32), AsFloat(uint32_t(key)), summit);
-      });
-      chrom = bam_pairs::Chromosome();
+      for (size_t piece = first_piece[i]; piece < first_piece[i + 1]; ++piece) {
+        auto& chrom = chroms[piece];
+        chrom.ForEachPassing(scoring.scale[0], pass,
+                             [&](int32_t lo, int32_t hi, uint32_t id, bool summit) {
+          const uint64_t key = chrom.keys[id];
+          region.Add(lo, hi, chrom.scores[id], AsFloat(key >> 32), AsFloat(uint32_t(key)), summit);
+        });
+        chrom = bam_pairs::Chromosome();
+      }
       region.Flush();
     } catch (const std::exception& e) {
 #pragma omp critical(bam_failure)
@@ -827,7 +1072,14 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
     *error = "failed to write narrowPeak or summits";
     return false;
   }
-  return true;
+  if (!pr.bedgraph_prefix.empty() && pr.before_bedgraphs) {
+    error->clear();
+    if (!pr.before_bedgraphs(error)) {
+      if (error->empty()) *error = "the bedGraphs were not replaced";
+      return false;
+    }
+  }
+  return staged.Commit(error);
 }
 
 }  // namespace peaks

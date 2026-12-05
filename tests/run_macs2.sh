@@ -7,6 +7,7 @@
 #   UPDATE_GOLDENS=1 MACS2=/path/to/macs2-2.2.9.1 MACS3_310=/path/to/macs3-3.1.0 \
 #     MACS3_FIXED=/path/to/patched/macs3
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="${RAPIDMACS:-${ROOT}/bin/rapidmacs}"
 GOLDEN="${ROOT}/tests/golden/macs2"
@@ -34,14 +35,14 @@ check_case() {
   if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
     local program="${MACS2}"
     case "${ref}" in 3.1.0) program="${MACS3_310}" ;; fixed) program="${MACS3_FIXED}" ;; esac
-    "${program}" callpeak "${args[@]}" "$@" -n x --outdir "ref_${name}" >ref.log 2>&1 || fail "reference for ${name}"
+    "${program}" callpeak ${args[@]+"${args[@]}"} "$@" -n x --outdir "ref_${name}" >ref.log 2>&1 || fail "reference for ${name}"
     mkdir -p "${GOLDEN}/${name}"; cp "ref_${name}"/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/${name}/"
   fi
   [[ -s "${GOLDEN}/${name}/x_peaks.narrowPeak" ]] || fail "${name}: the reference has no peaks"
   local t out files; for t in 1 8; do
     out="${name}_${t}"; mkdir -p "${out}"; files=(--outdir "${out}")
     [[ "${fmt}" == BAMPE || "${fmt}" == BEDPE ]] && files=(--macs3-frag-narrowpeak "${out}/x_peaks.narrowPeak" --macs3-frag-summits "${out}/x_summits.bed")
-    "${CLI}" "${args[@]}" "$@" ${extra} -n x "${files[@]}" --peak-caller-threads "${t}" >"${out}/log" 2>&1 || fail "${name}: exit $?"
+    "${CLI}" ${args[@]+"${args[@]}"} "$@" ${extra} -n x ${files[@]+"${files[@]}"} --peak-caller-threads "${t}" >"${out}/log" 2>&1 || fail "${name}: exit $?"
     cmp "${out}/x_peaks.narrowPeak" "${GOLDEN}/${name}/x_peaks.narrowPeak" &&
       cmp "${out}/x_summits.bed" "${GOLDEN}/${name}/x_summits.bed" || fail "${name} differs from ${ref} at ${t} threads"
   done
@@ -76,9 +77,9 @@ check_case BEDPE_default_subpeaks 3.1.0 BEDPE c --macs3-legacy-summits -- -g hs 
 for rule in fixed 310; do
   flag=(); [[ "${rule}" == 310 ]] && flag=(--macs3-legacy-summits)
   "${CLI}" --macs-bed-input t.bed --macs-input-format BED --macs-bed-load-sort --nomodel --extsize 200 --keep-dup all --qvalue 0.05 \
-    --effective-genome-size 2913022398 --call-summits "${flag[@]}" --outdir "ls_${rule}" -n x >log 2>&1 || fail "load-and-sort path: exit $?"
+    --effective-genome-size 2913022398 --call-summits ${flag[@]+"${flag[@]}"} --outdir "ls_${rule}" -n x >log 2>&1 || fail "load-and-sort path: exit $?"
   cmp "ls_${rule}/x_peaks.narrowPeak" "${GOLDEN}/BED_t_summits_${rule}/x_peaks.narrowPeak" || fail "load-and-sort path: ${rule} subpeaks"
-  "${CLI}" -f BEDPE -t t.bedpe -c c.bedpe -g hs -q 0.05 --keep-dup all --call-summits "${flag[@]}" -n x \
+  "${CLI}" -f BEDPE -t t.bedpe -c c.bedpe -g hs -q 0.05 --keep-dup all --call-summits ${flag[@]+"${flag[@]}"} -n x \
     --frag-lambda-bdg l.bdg --macs3-frag-narrowpeak np --macs3-frag-summits sm >log 2>&1 || fail "path with a bedGraph: exit $?"
   cmp np "${GOLDEN}/BEDPE_c_summits_${rule}/x_peaks.narrowPeak" || fail "path with a bedGraph: ${rule} subpeaks"
 done
@@ -102,14 +103,14 @@ for fmt in BAMPE BED; do
   base=(-f "${fmt}" -t "t.${x}" -c "c.${x}" -g hs -p 0.01 --keep-dup 1 -n x); files=(--macs3-frag-narrowpeak long.np --macs3-frag-summits long.sm)
   [[ "${fmt}" == BED ]] && { base+=(--nomodel --extsize 200); files=(--outdir long); }
   length=400; [[ "${fmt}" == BED ]] && length=250
-  "${CLI}" "${base[@]}" --bdgpeakcall-min-len "${length}" "${files[@]}" >log 2>&1 || fail "${fmt} --bdgpeakcall-min-len"
+  "${CLI}" ${base[@]+"${base[@]}"} --bdgpeakcall-min-len "${length}" ${files[@]+"${files[@]}"} >log 2>&1 || fail "${fmt} --bdgpeakcall-min-len"
   got=long.np; [[ "${fmt}" == BED ]] && got=long/x_peaks.narrowPeak
   cmp "${got}" "${GOLDEN}/${fmt}_length/x_peaks.narrowPeak" || fail "${fmt}: --bdgpeakcall-min-len and --min-length differ"
 done
 # The Signac profile drops regions with a fold enrichment below 1, as MACS does.
 signac=(--nomodel --extsize 200 --shift -100 --llocal 10000 --keep-dup 1 -p 0.1)
 if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
-  "${MACS2}" callpeak -t t.bed -f BED -g 2700000000 "${signac[@]}" -n x --outdir ref_signac >ref.log 2>&1
+  "${MACS2}" callpeak -t t.bed -f BED -g 2700000000 ${signac[@]+"${signac[@]}"} -n x --outdir ref_signac >ref.log 2>&1
   mkdir -p "${GOLDEN}/signac_p"; cp ref_signac/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/signac_p/"
 fi
 "${CLI}" --macs-profile signac-atac --macs-input-format BED --macs-bed-input t.bed -p 0.1 -n x --outdir sig \

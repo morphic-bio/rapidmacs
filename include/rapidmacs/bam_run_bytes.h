@@ -66,6 +66,15 @@ class BamRunBytes {
     if (tail_.size() == kPage) Seal();
     tail_.push_back(b);
   }
+  void AppendRange(const uint8_t* data, size_t size) {
+    while (size) {
+      if (tail_.size() == kPage) Seal();
+      const size_t n = std::min(size, kPage - tail_.size());
+      tail_.insert(tail_.end(), data, data + n);
+      data += n;
+      size -= n;
+    }
+  }
   void Put32(uint32_t v) {
     for (int shift = 0; shift < 32; shift += 8) Put(uint8_t(v >> shift));
   }

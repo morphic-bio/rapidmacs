@@ -39,6 +39,8 @@ class FileFragmentIterator final : public FragmentIterator {
     if (bgzf_ != nullptr) bgzf_close(bgzf_);
   }
 
+  std::string InputPath() const override { return path_; }
+
   bool Next(FragmentRecord* out) override {
     if (fp_ == nullptr && bgzf_ == nullptr) return false;
     while (true) {

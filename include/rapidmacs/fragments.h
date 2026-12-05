@@ -39,6 +39,9 @@ class FragmentIterator {
   // a parse or I/O failure (vs end-of-stream).
   virtual const std::string& Error() const = 0;
 
+  // The file this iterator reads, or empty when it reads none.
+  virtual std::string InputPath() const { return std::string(); }
+
  private:
   std::vector<FragmentRecord> default_batch_;
 };

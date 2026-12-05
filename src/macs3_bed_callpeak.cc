@@ -1,4 +1,5 @@
 #include "rapidmacs/macs3_bed_callpeak.h"
+#include "path_identity.h"
 
 #include <zlib.h>
 
@@ -650,6 +651,10 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
     if (error_message) *error_message = "narrowPeak and summits outputs are required";
     return false;
   }
+  if (!params.bedgraph_prefix.empty()) {
+    if (error_message) *error_message = "bedgraph_prefix is written only by the streaming scorer; this call does not use it";
+    return false;
+  }
   if (!params.nomodel) {
     if (error_message) *error_message = "BED callpeak compatibility currently requires --nomodel";
     return false;
@@ -900,6 +905,14 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
       return fail("--llocal is smaller than --slocal");
   }
 
+  // Before the input is read; CallBamStreamPeaks checks again before it writes.
+  if (!params.bedgraph_prefix.empty())
+    for (const auto& output : {narrowpeak_out, summits_out, params.bedgraph_prefix + "_treat_pileup.bdg",
+                               params.bedgraph_prefix + "_control_lambda.bdg"})
+      for (const auto& input : {treatment, control})
+        if (OverwritesInput(output, input))
+          return fail("the output " + output + " is also the input " + input + "; nothing was written");
+
   SingleEndStreamParams sp;
   sp.extsize = params.extsize;
   sp.shift = params.shift;
@@ -977,18 +990,25 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
   pr.name_prefix = params.name_prefix;
   pr.single_end_extsize = params.extsize;
   pr.bedgraph_prefix = params.bedgraph_prefix;
+  auto set_stats = [&](Macs3BedCallPeakStats* to) {
+    to->total_tags = treat.tags;
+    to->tags_after_filtering = treat.total;
+    to->detected_tag_size = treat.tag_size;
+    to->resolved_min_length = min_length;
+    to->resolved_max_gap = max_gap;
+    to->keep_dup_max = keep;
+    to->peak_count = CountLines(narrowpeak_out);
+  };
+  if (params.before_bedgraphs)
+    pr.before_bedgraphs = [&](std::string* message) {
+      Macs3BedCallPeakStats complete;
+      set_stats(&complete);
+      return params.before_bedgraphs(complete, message);
+    };
   if (!CallBamStreamPeaks(&treat.tracks, control.empty() ? nullptr : &ctrl.tracks, pr,
                           narrowpeak_out, summits_out, stage_profile, &error))
     return fail(error);
-  if (stats) {
-    stats->total_tags = treat.tags;
-    stats->tags_after_filtering = treat.total;
-    stats->detected_tag_size = treat.tag_size;
-    stats->resolved_min_length = min_length;
-    stats->resolved_max_gap = max_gap;
-    stats->keep_dup_max = keep;
-    stats->peak_count = CountLines(narrowpeak_out);
-  }
+  if (stats) set_stats(stats);
   return Macs3BedStreamStatus::ok;
 }
 

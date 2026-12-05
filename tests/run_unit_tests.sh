@@ -16,11 +16,11 @@ fi
 mkdir -p "${OUTDIR}"
 
 CXX="${CXX:-g++}"
-CXXFLAGS="${CXXFLAGS:--std=c++11 -Wall -Wextra -O2 -fopenmp}"
+CXXFLAGS="${CXXFLAGS:--std=c++11 -Wall -Wextra -O2 ${OPENMP_CXXFLAGS:--fopenmp}}"
 HTSLIB_DIR="${HTSLIB_DIR:-}"
 
-CPPFLAGS="-I${REPO_ROOT}/include"
-LDFLAGS="-lhts -lm -lz -lpthread -fopenmp"
+CPPFLAGS="-I${REPO_ROOT}/include ${TEST_CPPFLAGS:-}"
+LDFLAGS="${TEST_LDFLAGS:-} -lhts -lm -lz -lpthread ${OPENMP_LDFLAGS:--fopenmp}"
 if [[ -n "${HTSLIB_DIR}" ]]; then
   CPPFLAGS="${CPPFLAGS} -I${HTSLIB_DIR}"
   LDFLAGS="-L${HTSLIB_DIR} ${LDFLAGS}"

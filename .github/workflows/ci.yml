@@ -59,6 +59,10 @@ jobs:
       - name: Run it
         run: bin/rapidmacs --help
 
+      # With the shell and tools a Mac has: /bin/bash is 3.2.
+      - name: Test
+        run: PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(brew --prefix)/bin" make test
+
   documented-examples:
     name: documented examples compile
     runs-on: ubuntu-24.04

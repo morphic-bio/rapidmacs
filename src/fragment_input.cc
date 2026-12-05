@@ -502,6 +502,7 @@ class BampeOrderedIteratorImpl : public BampeOrderedIterator {
   }
 
   bool Open(const std::string& path, int max_duplicates, int threads) {
+    path_ = path;
     max_dup_ = max_duplicates;
     fp_ = sam_open(path.c_str(), "r");
     if (fp_ == nullptr) return false;
@@ -562,9 +563,11 @@ class BampeOrderedIteratorImpl : public BampeOrderedIterator {
   const FragmentInputStats& Stats() const override { return stats_; }
   const std::vector<int32_t>& ChromLengths() const override { return lengths_; }
   bool OrderViolation() const override { return violation_; }
+  std::string InputPath() const override { return path_; }
   size_t MaxWaiting() const override { return ring_.max_pending(); }
 
  private:
+  std::string path_;
   static constexpr size_t kBatch = 4096;
 
   void Close() {

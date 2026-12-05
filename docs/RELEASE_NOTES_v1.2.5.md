@@ -12,6 +12,7 @@ narrow-peak input formats: fragments, BAMPE, BEDPE, and single-end BED and BAM,
 with or without a control. They were compared whole with those of MACS3 v3.1.0 on
 public whole-genome data (BEDPE at 1, 8 and 24 threads; BAMPE; single-end BAM)
 and on chromosomes 1 to 3 (fragments and single-end BED): identical in every case.
+Known differences on other input are listed in [docs/cli.md](cli.md#output).
 
 It is off by default, and without it nothing changes: peak files and run times are
 those of v1.2.0. It costs time because the tracks are formatted and written by one

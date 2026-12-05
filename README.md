@@ -75,8 +75,9 @@ signal and reuses scores for recurring treatment and background values.
 For a pooled BAMPE call, pass all treatment replicates after `-t` and all
 control replicates after `-c`, for example `-t T1.bam T2.bam -c C1.bam C2.bam`.
 Each group of coordinate-sorted files feeds its own duplicate cap. Indexed
-groups can be processed chromosome by chromosome in parallel. With unindexed
-files, the input headers must agree on the order of shared references.
+groups are read on several threads in pieces within chromosomes, cut at the
+same genomic positions in every file. With unindexed files, the input headers
+must agree on the order of shared references.
 
 The default `--bam-treatment-mean pooled` divides the total treatment fragment
 bases by the total treatment fragment count before duplicate capping. For
@@ -359,8 +360,9 @@ and the SHA-256 of each MACS3 executable and input.
 ## BEDPE benchmark against MACS3 3.1.0
 
 `callpeak -f BEDPE` of RapidMACS v1.2.0 and MACS3 v3.1.0 on public data, on
-2026-12-01. v1.2.5 differs from v1.2.0 only in `-B`; without it, its peak files
-and its times at 24 threads were the same on the CUT&RUN and ChIP-seq sets.
+2026-12-01. v1.2.6 writes the same peak and summit files as v1.2.0 on the
+CUT&RUN and ChIP-seq sets, with and without the control; its times were not
+measured again.
 368 runs, and 40 in a repeat of one set; none failed. In every set, all runs of
 all programs wrote the same peak and summit files.
 
@@ -491,7 +493,10 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
-- [v1.2.5 release notes](docs/RELEASE_NOTES_v1.2.5.md) — `-B`, the bedGraphs.
+- [v1.2.6 release notes](docs/RELEASE_NOTES_v1.2.6.md) — corrections to `-B`;
+  several BAM files per role and the largest chromosomes on more threads.
+- [v1.2.5 release notes](docs/RELEASE_NOTES_v1.2.5.md) — `-B`, the bedGraphs
+  (tagged, never released; use v1.2.6).
 - [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md) — changed defaults and how to
   keep the earlier output; BEDPE and single-end streaming; `--macs2`.
 - [v1.1.4 release notes](docs/RELEASE_NOTES_v1.1.4.md) — corrects the checksums of

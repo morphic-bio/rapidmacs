@@ -9,6 +9,7 @@
 #   UPDATE_GOLDENS=1 MACS3=/path/to/macs3-3.0.3 MACS3_310=/path/to/macs3-3.1.0 \
 #     MACS3_FIXED=/path/to/macs3-main-with-paper/macs3-1479c3c-summit-slope.patch
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="${RAPIDMACS:-${REPO_ROOT}/bin/rapidmacs}"
 GOLDEN="${REPO_ROOT}/tests/golden/text_fragments"
@@ -40,13 +41,13 @@ same() {  # directory golden label
 # check_case golden macs3-version extension control? option? arguments...
 check_case() {
   local name=$1 version=$2 ext=$3 ctl=$4 opt=$5; shift 5
-  local fmt=${ext^^} extra=() macs=() rapid=() cargs=()
+  local fmt; fmt="$(printf %s "${ext}" | tr a-z A-Z)"; local extra=() macs=() rapid=() cargs=()
   [[ "${ext}" == wfrag ]] && fmt=FRAG
   [[ "${fmt}" == FRAG ]] && { macs=(--min-length 200 --max-gap 30); }
   # MACS3 and RapidMACS name the paired-end window options differently.
   local windows=() w cut=(${CUT:--q 0.05})
   for w in ${WINDOWS:-}; do macs+=("--${w%%=*}" "${w#*=}"); windows+=("--frag-lambda-${w%%=*}" "${w#*=}"); done
-  rapid=("${windows[@]}" ${RAPID:-})
+  rapid=(${windows[@]+"${windows[@]}"} ${RAPID:-})
   local flag=""
   case "${opt}" in
     old) flag=--macs3-frag-summit-parity; rapid+=("${flag}") ;;
@@ -57,12 +58,12 @@ check_case() {
   if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
     local v
     local versions=(3.0.3 3.1.0); [[ "${version}" == fixed ]] && versions=(fixed)
-    for v in "${versions[@]}"; do
+    for v in ${versions[@]+"${versions[@]}"}; do
       local bin="${MACS3}"
       case "${v}" in 3.1.0) bin="${MACS3_310}" ;; fixed) bin="${MACS3_FIXED:?}" ;; esac
       [[ "${ctl}" == - ]] || cargs=(-c "${WORK}/c.${ext}")
       # MACS3 3.0.3 leaves a file (tmp_b_c.txt) in the working directory.
-      cd "${WORK}"; "${bin}" callpeak -f "${fmt}" -t "${WORK}/t.${ext}" "${cargs[@]}" "${cut[@]}" -n x "$@" "${macs[@]}" \
+      cd "${WORK}"; "${bin}" callpeak -f "${fmt}" -t "${WORK}/t.${ext}" ${cargs[@]+"${cargs[@]}"} ${cut[@]+"${cut[@]}"} -n x "$@" ${macs[@]+"${macs[@]}"} \
         --outdir "${WORK}/ref_${name}_${v}" >"${WORK}/ref.log" 2>&1 || fail "MACS3 ${v} on ${name}"
       cd "${REPO_ROOT}"
     done
@@ -83,7 +84,7 @@ check_case() {
       tracks) more=(--frag-lambda-bdg "${out}/l.bdg" --peak-caller-threads 4) ;;
     esac
     cargs=(); [[ "${ctl}" == - ]] || cargs=(-c "${c}")
-    "${CLI}" -f "${fmt}" -t "${t}" "${cargs[@]}" "${cut[@]}" -n x "$@" "${rapid[@]}" "${more[@]}" \
+    "${CLI}" -f "${fmt}" -t "${t}" ${cargs[@]+"${cargs[@]}"} ${cut[@]+"${cut[@]}"} -n x "$@" ${rapid[@]+"${rapid[@]}"} ${more[@]+"${more[@]}"} \
       --macs3-frag-narrowpeak "${out}/x.narrowPeak" --macs3-frag-summits "${out}/x.summits.bed" \
       >"${out}/log" 2>&1 || fail "${name} ${opt} ${variant}: exit $?"
     same "${out}" "${name}" "${name} ${opt} ${variant}"
@@ -153,7 +154,7 @@ done
 for with in no yes; do
   files=(); [[ "${with}" == yes ]] && files=(--macs3-frag-narrowpeak "${WORK}/np" --macs3-frag-summits "${WORK}/sm" -q 0.05)
   "${CLI}" -f BEDPE -t "${WORK}/t.bedpe" -g hs --keep-dup 1 --frag-lambda-llocal 10001 \
-    --frag-lambda-bdg "${WORK}/lambda_${with}.bdg" "${files[@]}" >"${WORK}/log" 2>&1
+    --frag-lambda-bdg "${WORK}/lambda_${with}.bdg" ${files[@]+"${files[@]}"} >"${WORK}/log" 2>&1
 done
 differ="$(diff "${WORK}/lambda_no.bdg" "${WORK}/lambda_yes.bdg" | grep -c '^<' || true)"
 (( differ < 20 && $(wc -l < "${WORK}/lambda_yes.bdg") > 10000 )) ||
@@ -194,7 +195,7 @@ done
 common=(-f BEDPE -g hs -q 0.05 --keep-dup 1 -n x)
 run() {  # name arguments...
   local out="${WORK}/$1"; shift; mkdir -p "${out}"
-  "${CLI}" "${common[@]}" --macs3-frag-narrowpeak "${out}/x.narrowPeak" \
+  "${CLI}" ${common[@]+"${common[@]}"} --macs3-frag-narrowpeak "${out}/x.narrowPeak" \
     --macs3-frag-summits "${out}/x.summits.bed" "$@" >"${out}/log" 2>&1
 }
 # Gzip, BGZF and standard input.

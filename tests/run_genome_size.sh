@@ -18,9 +18,9 @@ run() {  # input genome-option value
   rm -rf "${out}"; mkdir -p "${out}"
   local files=(--macs3-frag-narrowpeak "${out}/np" --macs3-frag-summits "${out}/sm" -p 0.05)
   case "$1" in
-    bampe) "${CLI}" -f BAMPE -t "${FIX}/chipseq_ENCFF686KKV.chr21_20m_30m.bam" "$2" "$3" "${files[@]}" ;;
-    frag) "${CLI}" -f FRAG -t "${FIX}/summit_plateau_boundary.fragments.tsv" "$2" "$3" "${files[@]}" ;;
-    bedpe) "${CLI}" -f BEDPE -t "${WORK}/t.bedpe" "$2" "$3" "${files[@]}" ;;
+    bampe) "${CLI}" -f BAMPE -t "${FIX}/chipseq_ENCFF686KKV.chr21_20m_30m.bam" "$2" "$3" ${files[@]+"${files[@]}"} ;;
+    frag) "${CLI}" -f FRAG -t "${FIX}/summit_plateau_boundary.fragments.tsv" "$2" "$3" ${files[@]+"${files[@]}"} ;;
+    bedpe) "${CLI}" -f BEDPE -t "${WORK}/t.bedpe" "$2" "$3" ${files[@]+"${files[@]}"} ;;
     bed) "${CLI}" --macs-bed-input "${FIX}/singleton_strands.bed" --macs-input-format BED --nomodel \
            --extsize 200 -p 0.5 -n x "$2" "$3" --outdir "${out}" ;;
   esac >"${log}" 2>&1

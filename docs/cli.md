@@ -97,6 +97,27 @@ written through its last shared scoring coordinate. Treatment and background
 runs merge independently when their levels differ from the start of the run by
 at most 0.00001. Values print with five decimal places.
 
+Known differences from the tracks of MACS3 3.1.0:
+
+- Fragment files whose windows reach below position 0: MACS3 writes negative
+  coordinates. RapidMACS starts at 0, and the tracks are equal where MACS3's are
+  clipped to position 0.
+- One-base BEDPE fragments with a control: MACS3's treatment track can end before
+  the fragments. RapidMACS writes them.
+- Fragment files with more than about 8.4 million fragments, counted with their
+  weights, within the large window of one position: MACS3's local background is
+  too low there ([issue 834](https://github.com/macs3-project/MACS/issues/834)).
+  RapidMACS's is exact.
+
+With `-B`, a call stops before it opens any output if an output file is also an
+input, or if two outputs are the same file, whether by name, symbolic link or
+hard link. The input is recognised however it is named, also as redirected
+standard input. The tracks are written beside their destinations, as
+`.rapidmacs-PID-N.tmp`, and renamed over them after the peak files are written,
+so a call that fails leaves the earlier tracks as they were; if one cannot be
+replaced, the other is put back. A destination that is not a regular file is
+refused. The library applies the same rules to the files its readers opened.
+
 Unsorted BEDPE, FRAG and single-end BED require sorting before a `-B` call.
 The existing announced BAMPE fallback and single-end reader retries still
 apply. RapidMACS rejects `-B` with `--broad`, barcode groups, Signac projection

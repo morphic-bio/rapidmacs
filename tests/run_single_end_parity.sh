@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Single-end streaming path against frozen MACS3 3.0.3 references (3.1.0
 # writes the same files for these cases), at one and four threads; then the
-# announced unsorted fallback, stdin, and every refusal. Regenerate the references with MACS3=/path/to/macs3-3.0.3 UPDATE_GOLDENS=1.
+# announced unsorted fallback, stdin, and every refusal of SPEC_SINGLE_END.md
+# S4. Regenerate the references with MACS3=/path/to/macs3-3.0.3 UPDATE_GOLDENS=1.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="${RAPIDMACS:-${REPO_ROOT}/bin/rapidmacs}"
 GOLDEN="${REPO_ROOT}/tests/golden/single_end"
@@ -30,7 +32,7 @@ check_case() {  # name format treatment control options...
   local cargs=(); [[ "${c}" != - ]] && cargs=(-c "${c}")
   local common=(-f "${fmt}" -g hs --nomodel -q 0.05 -n se "$@")
   if [[ -n "${MACS3:-}" && "${UPDATE_GOLDENS:-0}" == 1 ]]; then
-    "${MACS3}" callpeak -t "${t}" "${cargs[@]}" "${common[@]}" --outdir "${WORK}/ref_${name}" \
+    "${MACS3}" callpeak -t "${t}" ${cargs[@]+"${cargs[@]}"} ${common[@]+"${common[@]}"} --outdir "${WORK}/ref_${name}" \
       >"${WORK}/ref_${name}.log" 2>&1
     mkdir -p "${GOLDEN}/${name}"
     cp "${WORK}/ref_${name}/se_peaks.narrowPeak" "${WORK}/ref_${name}/se_summits.bed" \
@@ -39,7 +41,7 @@ check_case() {  # name format treatment control options...
   for threads in 1 4; do
     local out="${WORK}/${name}_t${threads}"
     mkdir -p "${out}"
-    "${CLI}" -t "${t}" "${cargs[@]}" "${common[@]}" --outdir "${out}" \
+    "${CLI}" -t "${t}" ${cargs[@]+"${cargs[@]}"} ${common[@]+"${common[@]}"} --outdir "${out}" \
       --peak-caller-threads "${threads}" >"${out}/run.log" 2>&1
     for f in se_peaks.narrowPeak se_summits.bed; do
       if ! cmp -s "${out}/${f}" "${GOLDEN}/${name}/${f}"; then
@@ -54,7 +56,7 @@ check_case() {  # name format treatment control options...
   # that it has no effect and changes nothing.
   local out="${WORK}/${name}_opt"
   mkdir -p "${out}"
-  "${CLI}" -t "${t}" "${cargs[@]}" "${common[@]}" --outdir "${out}" --peak-caller-threads 4 \
+  "${CLI}" -t "${t}" ${cargs[@]+"${cargs[@]}"} ${common[@]+"${common[@]}"} --outdir "${out}" --peak-caller-threads 4 \
     --no-macs3-frag-summit-parity >"${out}/run.log" 2>&1
   grep -q -- "--no-macs3-frag-summit-parity has no effect on single-end input" "${out}/run.log"
   cmp "${out}/se_peaks.narrowPeak" "${GOLDEN}/${name}/se_peaks.narrowPeak"
@@ -77,9 +79,9 @@ common=(-f BED -g hs --nomodel --extsize 200 -q 0.05 --keep-dup 1 -n se)
 for src in gz stdin; do
   out="${WORK}/src_${src}"; mkdir -p "${out}"
   if [[ "${src}" == gz ]]; then
-    "${CLI}" -t "${T_BED}" "${common[@]}" --outdir "${out}" >"${out}/run.log" 2>&1
+    "${CLI}" -t "${T_BED}" ${common[@]+"${common[@]}"} --outdir "${out}" >"${out}/run.log" 2>&1
   else
-    zcat "${T_BED}" | "${CLI}" -t - "${common[@]}" --outdir "${out}" >"${out}/run.log" 2>&1
+    zcat "${T_BED}" | "${CLI}" -t - ${common[@]+"${common[@]}"} --outdir "${out}" >"${out}/run.log" 2>&1
   fi
   cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak"
   cmp -s "${out}/se_summits.bed" "${GOLDEN}/t_k1/se_summits.bed"
@@ -89,7 +91,7 @@ echo "PASS: single-end gzip and stdin input"
 # Unsorted BED: announced fallback to collect and sort, same files.
 shuf --random-source=<(yes) "${WORK}/t.bed" > "${WORK}/t.shuffled.bed"
 out="${WORK}/unsorted"; mkdir -p "${out}"
-"${CLI}" -t "${WORK}/t.shuffled.bed" "${common[@]}" --outdir "${out}" --peak-caller-threads 4 \
+"${CLI}" -t "${WORK}/t.shuffled.bed" ${common[@]+"${common[@]}"} --outdir "${out}" --peak-caller-threads 4 \
   >"${out}/run.log" 2>&1
 grep -q "out of coordinate order.*falling back to collect and sort" "${out}/run.log"
 grep -q "has no effect: the single-end load-and-sort path" "${out}/run.log"
@@ -123,7 +125,7 @@ echo "PASS: single-end refusals name what they refuse"
 
 # A flag with no effect on the load-and-sort path is reported, and the call runs.
 out="${WORK}/noeffect"; mkdir -p "${out}"
-"${CLI}" -t "${WORK}/t.bed" "${common[@]}" --macs-bed-load-sort --effective-genome-size 2913022398 \
+"${CLI}" -t "${WORK}/t.bed" ${common[@]+"${common[@]}"} --macs-bed-load-sort --effective-genome-size 2913022398 \
   --outdir "${out}" >"${out}/run.log" 2>&1
 "${CLI}" -t "${WORK}/t.bed" -f BED --nomodel --extsize 200 -q 0.05 --keep-dup 1 -n se -g hs \
   --macs-bed-load-sort --peak-caller-threads 4 --outdir "${out}" >"${out}/run2.log" 2>&1
@@ -133,7 +135,7 @@ cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak" || {
   echo "FAIL: the load-and-sort path differs from MACS3 on the trimmed fixture" >&2; exit 1; }
 echo "PASS: flags without effect on the load-and-sort path are reported"
 
-# The two announced re-reads: long reads across a reader cut with a finite cap,
+# The two announced re-reads (SPEC_SINGLE_END.md): long reads across a reader cut with a finite cap,
 # and a BAM whose auxiliary data holds decoy records, so the cut scan picks a wrong place.
 python3 -I "${REPO_ROOT}/tests/make_reread_inputs.py" "${WORK}/reread"
 for spec in "long.bed BED 1 again" "long.bed BED all once" "long.bam BAM 1 again" "decoy.bam BAM 1 again"; do

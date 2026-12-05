@@ -1,6 +1,7 @@
 #ifndef CHROMAP_PEAK_CALLER_MACS3_FRAG_PEAK_PIPELINE_H_
 #define CHROMAP_PEAK_CALLER_MACS3_FRAG_PEAK_PIPELINE_H_
 
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -89,6 +90,9 @@ struct Macs3FragPeakPipelineParams {
   int32_t single_end_extsize = 0;
   // Optional path prefix for the shared scorer's treatment and control bedGraphs.
   std::string bedgraph_prefix;
+  // Called after the peak files are written and before the bedGraphs replace
+  // earlier ones; false (with a message) fails the call and leaves them alone.
+  std::function<bool(std::string* error)> before_bedgraphs;
 };
 
 // Optional explicit intermediate bedGraph paths (empty = files under work_dir).

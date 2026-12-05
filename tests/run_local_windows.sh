@@ -27,7 +27,7 @@ check_case() {  # name control? window options...
   if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
     for v in MACS3 MACS3_310; do
       # MACS3 3.0.3 leaves a file in the working directory.
-      (cd "${WORK}" && "${!v}" callpeak -f BAMPE -t "${T}" "${control[@]}" -g hs -q 0.05 --keep-dup 1 -n x \
+      (cd "${WORK}" && "${!v}" callpeak -f BAMPE -t "${T}" ${control[@]+"${control[@]}"} -g hs -q 0.05 --keep-dup 1 -n x \
         "$@" --outdir "ref_${name}_${v}" >ref.log 2>&1)
     done
     same "${WORK}/ref_${name}_MACS3" "${WORK}/ref_${name}_MACS3_310" || fail "${name}: the two MACS3 versions differ"
@@ -36,7 +36,7 @@ check_case() {  # name control? window options...
   fi
   [[ -s "${GOLDEN}/${name}/x_summits.bed" ]] || fail "${name}: the reference has no peaks"
   for threads in 1 8; do
-    call "${name}" -f BAMPE -t "${T}" "${control[@]}" --keep-dup 1 "$@" --peak-caller-threads "${threads}" ||
+    call "${name}" -f BAMPE -t "${T}" ${control[@]+"${control[@]}"} --keep-dup 1 "$@" --peak-caller-threads "${threads}" ||
       fail "${name}: exit $?"
     same "${WORK}/${name}" "${GOLDEN}/${name}" || fail "${name} differs from MACS3 at ${threads} threads"
   done

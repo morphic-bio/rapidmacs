@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inputs that force the two single-end re-reads.
+"""Inputs that force the two single-end re-reads (SPEC_SINGLE_END.md, 2026-11-30 15:55 UTC).
 
 long.bed, long.bam   minus reads of 9 to 20 kb, with exact duplicates of their 5' ends, so that some
                      lie across every reader cut while a finite duplicate cap is in force.
