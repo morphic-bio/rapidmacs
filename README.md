@@ -201,7 +201,7 @@ reports its mode and its effective genome size on stderr.
 | BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
-| Any of these with `--call-summits` | the subpeaks of the versions above | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one error corrected |
+| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one error corrected |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 
@@ -237,6 +237,13 @@ option is therefore stated for the inputs and machine tested
 mode was the option `--macs2`, it was checked against MACS2 2.2.9.1 on 504 calls
 of BAMPE, BEDPE, BED and BAM input, with and without a control: peaks and
 summits were identical in all.
+
+**Known errors.** The files of a MACS version include its known errors, and a
+mode that writes those files writes the errors too. MACS2 and MACS3 through
+v3.0.4 have five errors in the code that finds the subpeaks of `--call-summits`,
+which MACS3 corrected in v3.0.5 ([methodology](docs/methodology.md), section
+8.1). The default mode reproduces them; `--macs3` writes the corrected subpeaks.
+The errors of MACS3 in the list below are not reproduced in either mode.
 
 **Where no option gives MACS's file.**
 
