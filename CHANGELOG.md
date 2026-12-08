@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.3.0 (2026-12-08)
+
+**The default changes.** By default the output is again that of MACS2 2.2.9.1 and
+MACS3 3.0.3, as in 1.1.x and earlier; `--macs3` gives that of MACS3 3.1.0, the default
+of 1.2.0 to 1.2.6. No computation changes: each mode writes what 1.2.6 wrote under
+its old flags. See the [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) and the
+README's section on byte identity.
+
+| Input | New default = 1.2.6 with | `--macs3` = 1.2.6 with |
+|---|---|---|
+| BAMPE, BEDPE, BED, BAM | `--macs2` | no flag |
+| Fragment file without a control | `--macs3-frag-summit-parity` | no flag |
+| Fragment file with a control | no flag | no flag |
+
+- `--macs2`, `--macs-version 3.0.3` and `--macs-version 2.2.9.1` name the default mode;
+  `--macs3` and `--macs-version 3.1.0` the other. Two modes in one command are refused.
+- In the default mode `-g hs`, `mm`, `ce` and `dm` stand for MACS2's sizes, and for
+  MACS3's on fragment files, which MACS2 does not read. With `--macs3` they stand for
+  MACS3's. Each run reports its mode and effective genome size.
+- `--macs2` no longer refuses fragment files. A fragment file with `--call-summits`
+  gives the subpeaks of MACS3 3.0.3 by default. With a control it follows MACS3 3.1.0
+  in both modes, with `--call-summits` too.
+- `--macs3-legacy-summits` implies `--macs3`.
+- `--reproducible-multifile`: with several BAMPE files, take the fragment length from
+  the last treatment file, as MACS2 and MACS3 do. The default is unchanged (the mean
+  over all the files). `--bam-treatment-mean macs3-last` is the older spelling.
+
 ## 1.2.6 (2026-12-05)
 
 Tag v1.2.5 was pushed but never released, and has been removed: it had no GitHub

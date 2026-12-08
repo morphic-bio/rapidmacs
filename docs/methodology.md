@@ -24,7 +24,9 @@ calling are outside the implemented scope.
 The reference behavior is `macs3 callpeak` with the same
 post-alignment input, effective genome size, statistical cutoff, local-window
 settings, duplicate policy, and scaling direction: version 3.0.3 for the paper
-and RapidMACS through 1.1.4, version 3.1.0 from RapidMACS 1.2.0 on. The two differ in the
+and RapidMACS through 1.1.4, version 3.1.0 by default in RapidMACS 1.2.0 to 1.2.6. From
+1.3.0 the default is again 3.0.3 together with MACS2 2.2.9.1, and `--macs3` selects 3.1.0.
+The two differ in the
 summits of fragment files (§8) and in `--call-summits` (§8.1). Validation is performed on
 the final CLI products, not only on internal library objects.
 
@@ -315,11 +317,12 @@ positions in its internal `pos_array`. Exported bedGraph tracks can collapse
 adjacent equal-valued runs and therefore do not contain every one of these
 boundaries.
 
-For fragment files without a control there are two rules. By default RapidMACS
+For fragment files without a control there are two rules. With `--macs3` RapidMACS
 follows MACS3 3.0.5 and later: a piece ends where the scaled treatment or the
-background value changes. `--macs3-frag-summit-parity` selects the rule of
-3.0.4 and earlier, which the paper's fragment-file results use and which was
-the default through RapidMACS 1.1.4. It reconstructs `pos_array` per chromosome from
+background value changes. By default it follows the rule of
+3.0.4 and earlier, which the paper's fragment-file results use; that was
+the default through RapidMACS 1.1.4 and is again from 1.3.0
+(`--macs3-frag-summit-parity` names it). It reconstructs `pos_array` per chromosome from
 count-duplicated treatment endpoints and the relevant local/control endpoint
 windows. For FRAG input, endpoint multiplicities use the count after
 `--frag-pileup-max-count`, just as pileups and background totals do; MACS3
@@ -349,9 +352,11 @@ in that code:
 4. the first position after a peak counted as part of it;
 5. a maximum in a gap below the cutoff was given to the first piece of the peak.
 
-RapidMACS follows 3.1.0 with one error corrected (below), 3.1.0 itself with
-`--macs3-legacy-summits`, and MACS2 2.2.9.1 with `--macs2`. For fragment files without a control the option also
-selects the 3.0.5+ summit rule, which 3.1.0 applies when no maximum survives.
+By default RapidMACS follows MACS2 2.2.9.1 and MACS3 through 3.0.4 (`--macs2`). With
+`--macs3` it follows 3.1.0 with one error corrected (below), and with
+`--macs3-legacy-summits` 3.1.0 itself. For fragment files without a control the mode also
+selects the summit rule, which MACS3 applies when no maximum survives. A fragment file
+with a control follows 3.1.0 in both modes.
 Peak intervals are the same in both sets. On three human chromosomes (11.9
 million fragments) 77% of the rows of the ArchR command and 78% of those of the
 pycisTopic command are the same in 3.0.3 and 3.1.0.
@@ -385,12 +390,12 @@ hides the 0. The summit of a peak that loses all its marks comes from the rule
 without subpeaks. Of 80 symmetric summits, MACS2 2.2.9.1, 3.0.3 and 3.0.4 report
 80, and 3.0.5, 3.1.0 and `main` report 55, 52 or 40, depending on the processor.
 
-**What RapidMACS does by default.** It computes the slope with the integer
+**What RapidMACS does with `--macs3`.** It computes the slope with the integer
 weights k (the coefficients are k / sum(k²)), so that the sum over a pileup is
 exact and a slope of 0 is 0 on every machine, and it marks `+ 0 -` once. Nothing
 else differs from 3.1.0. `paper/macs3-1479c3c-summit-slope.patch` makes the same
 change in MACS3 (`main` at 1479c3c): its output is then the same with the kernels
-of four processors, and RapidMACS's default output is byte-identical to it on
+of four processors, and RapidMACS's output with `--macs3` is byte-identical to it on
 every input compared (220 generated inputs of three formats, the fixtures of all
 formats, the workflow commands, and chr1 to chr3 of a PBMC multiome sample).
 

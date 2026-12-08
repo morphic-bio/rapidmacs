@@ -36,15 +36,15 @@ You should get **50,003 peaks**:
 $ wc -l < atac.narrowPeak
 50003
 $ md5sum atac.narrowPeak atac.summits.bed
-31426377a2227604b891906a215983cd  atac.narrowPeak
-1b69c8c212810861f92bcd20c38ab050  atac.summits.bed
+2077210f5a17e3b3468322f24d58c4d9  atac.narrowPeak
+985476e20997e9ed930ed55d9f0a3f1a  atac.summits.bed
 ```
 
-Those are the same MD5 sums MACS3 v3.1.0 produces from the same input. The paper
-reports `2c0de7c5…` and `c3805d1d…`, which are those of MACS3 v3.0.3 and `-n
-atac_treatment_only` (the peak names are part of the files); add
-`--macs3-frag-summit-parity` to get them. If yours differ, something is wrong —
-say so in an issue rather than working around it.
+Those are the same MD5 sums MACS3 v3.0.3 produces from the same input. The paper
+reports `2c0de7c5…` and `c3805d1d…`, which are the same files with `-n
+atac_treatment_only` (the peak names are part of the files). With `--macs3` the
+sums are `31426377…` and `1b69c8c2…`, those of MACS3 v3.1.0. If yours differ,
+something is wrong — say so in an issue rather than working around it.
 
 The equivalent MACS3 command, for reference:
 
@@ -119,8 +119,8 @@ MACS3=.macs3-reference/macs3-3.0.3-venv/bin/macs3
 $MACS3 callpeak -t fragments.tsv.gz -f FRAG -g hs -n cmp \
   -p 1e-5 --min-length 200 --max-gap 30 --outdir macs3_out
 
-# the reference built here is v3.0.3; leave the option out for v3.0.5 and later
-bin/rapidmacs --preset shiftTAG -f FRAG --macs3-frag-summit-parity \
+# the reference built here is v3.0.3, which the default mode follows; add --macs3 for v3.0.5 and later
+bin/rapidmacs --preset shiftTAG -f FRAG \
   -t fragments.tsv.gz -g hs -n cmp \
   -p 1e-5 --bdgpeakcall-min-len 200 --bdgpeakcall-max-gap 30 \
   --macs3-frag-narrowpeak rapid.narrowPeak \
@@ -146,9 +146,9 @@ the output files are identical, you can substitute RapidMACS part-way through
 an analysis without invalidating comparisons against work already done.
 
 ArchR and pycisTopic both call with `--nolambda --call-summits`. With
-`--call-summits` the subpeaks are those of MACS3 3.1.0 with one error corrected
-(`--macs3-legacy-summits` leaves the correction out). Add `--macs2` for those
-of MACS2 2.2.9.1, which these tools run by default. The BED form:
+`--call-summits` the subpeaks are by default those of MACS2 2.2.9.1, which these
+tools run by default. Add `--macs3` for those of MACS3 3.1.0 with one error
+corrected (`--macs3-legacy-summits` leaves the correction out). The BED form:
 
 ```sh
 bin/rapidmacs --macs-profile signac-atac \
@@ -174,8 +174,8 @@ bin/rapidmacs --input-fragments fragments.tsv.gz \
 
 Verified command lines and checksums for all three tools are in
 [`paper/WORKFLOW-COMPATIBILITY.md`](../paper/WORKFLOW-COMPATIBILITY.md). Note
-that all three default to `macs2`; `--macs2` gives MACS2 2.2.9.1's files, and the
-default gives those of `macs3` v3.1.0.
+that all three run `macs2` by default; RapidMACS's default gives MACS2 2.2.9.1's
+files, and `--macs3` gives those of `macs3` v3.1.0.
 
 ---
 

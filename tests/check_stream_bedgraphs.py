@@ -409,7 +409,8 @@ def matrix(work, options):
             args = arguments(fmt, treatment, control, controlled)
             for n in options.threads:
                 out = work / f"{case}_{n}"
-                run([options.rapidmacs, *args, "-B", "--peak-caller-threads", str(n)], out)
+                # The checksums are MACS3 3.1.0's, which reads -g hs as its own size.
+                run([options.rapidmacs, *args, "--macs3", "-B", "--peak-caller-threads", str(n)], out)
                 if options.macs3:
                     ref = out / "reference"
                     run([options.macs3, "callpeak", *args, "-B", "--threads", str(n)], ref)
@@ -423,7 +424,7 @@ def matrix(work, options):
             # threads make it pay, must write the same four files.
             whole = work / f"{case}_{options.threads[-1]}"
             out = work / f"{case}_pieces"
-            run([options.rapidmacs, *args, "-B", "--peak-caller-threads", str(options.threads[-1])], out,
+            run([options.rapidmacs, *args, "--macs3", "-B", "--peak-caller-threads", str(options.threads[-1])], out,
                 {"RAPIDMACS_COMPACT_PIECE_BP": "1000000"})
             for track in TRACKS:
                 assert digest(out / track) == checks[f"{case}/{track}"], (case, "pieces", track)

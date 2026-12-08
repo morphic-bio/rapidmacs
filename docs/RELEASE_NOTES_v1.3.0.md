@@ -1,0 +1,81 @@
+# RapidMACS v1.3.0
+
+This release changes which MACS the output follows by default, and names the
+two choices. By default the peak and summit files are again those of MACS2
+2.2.9.1 and MACS3 v3.0.3, as in v1.1.4 and earlier. `--macs3` gives those of
+MACS3 v3.1.0, which was the default of v1.2.0 to v1.2.6.
+
+No computation changes. Each mode writes what v1.2.6 wrote under its old flags:
+
+| Input | Default = v1.2.6 with | `--macs3` = v1.2.6 with |
+|---|---|---|
+| BAMPE, BEDPE, single-end BED or BAM | `--macs2` | no flag |
+| Fragment file without a control | `--macs3-frag-summit-parity` | no flag |
+| Fragment file with a control | no flag | no flag |
+
+The README's section [Byte identity](../README.md#byte-identity) says which
+MACS version each mode reproduces on each input, and where no option gives
+MACS's file.
+
+## Coming from v1.2.0 to v1.2.6
+
+To keep the output of a v1.2.x command, add `--macs3`. Commands that already
+pass `--macs2`, `--macs3-frag-summit-parity` or `--macs3-legacy-summits` write
+what they wrote before.
+
+A command with no mode flag writes different files in v1.3.0 in three cases:
+
+- **`-g hs`, `mm`, `ce` or `dm` on BAMPE, BEDPE, BED or BAM.** The names now
+  stand for MACS2's sizes (2.7e9, 1.87e9, 9e7, 1.2e8) where they stood for
+  MACS3's (2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017). A size given
+  as a number is used as given in both modes.
+- **`--call-summits`.** The subpeaks are those of MACS2 and MACS3 v3.0.3, where
+  they were those of MACS3 v3.1.0 with one error corrected.
+- **A fragment file without a control.** A summit on a plateau of tied pileup is
+  placed as MACS3 v3.0.3 places it. On the two PBMC test files this moves about
+  2% of the summits, by a median of 3 bp. Intervals do not change.
+
+Without `--call-summits` and with the genome size given as a number, BAMPE,
+BEDPE and single-end output is the same in v1.2.6 and v1.3.0, and in both modes.
+
+Each run reports its mode and its effective genome size on stderr.
+
+## Options
+
+- `--macs2`, `--macs-version 3.0.3` and `--macs-version 2.2.9.1` name the
+  default mode. They are aliases.
+- `--macs3` and `--macs-version 3.1.0` name the other. A command that names
+  both modes is refused.
+- `--macs2` no longer refuses fragment files. MACS2 does not read them, so the
+  default mode follows MACS3 v3.0.3 there and reads the names of `-g` as MACS3
+  does.
+- A fragment file with a control follows MACS3 v3.1.0 in both modes, with
+  `--call-summits` too.
+- `--macs3-legacy-summits` implies `--macs3`.
+- `--reproducible-multifile`: with several BAMPE files per role, take the
+  fragment length from the last treatment file, as MACS2 and MACS3 do. The
+  output is then MACS's for the same files in the same order. The default is
+  unchanged: the mean over all the files, which gives MACS's output for the
+  merged file in any order. `--bam-treatment-mean macs3-last` is the older
+  spelling and still works.
+
+## Library
+
+The API and its defaults do not change. The library has no modes; a caller sets
+the fields that the command line sets for each mode ([docs/api.md](api.md)).
+
+## Checked
+
+- The first 24-thread run of each configuration and mode of the v1.2.6
+  benchmark, 56 runs on its 28 configurations, was repeated with this release
+  under the new flag names. All 56 wrote the narrowPeak and summit files of
+  v1.2.6, byte for byte.
+- `make test`, with new cases for fragment files in each mode.
+- The README's test command, from a clean clone at the tag, in each mode.
+
+## Published figures
+
+The benchmark figures in the README and in the manuscript were measured with
+v1.2.6. Its default is v1.3.0's `--macs3`, and its `--macs2` is v1.3.0's
+default. The checksums in the README's test section are those of v1.3.0's
+default; the section also gives those of `--macs3`.

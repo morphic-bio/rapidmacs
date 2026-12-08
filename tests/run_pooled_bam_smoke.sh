@@ -24,9 +24,13 @@ read -r nb bb <<<"$(totals b)"
 run pooled -t "$a" "$b"
 run reverse -t "$b" -t "$a" --bam-treatment-mean pooled
 run last -t "$a" "$b" --bam-treatment-mean macs3-last
+run repro -t "$a" "$b" --reproducible-multifile
 run first -t "$b" "$a" --bam-treatment-mean macs3-last
 [[ $(totals pooled) == "$((na+nb)) $((ba+bb))" && $(totals reverse) == "$(totals pooled)" ]]
 [[ $(totals last) == "$(totals b)" && $(totals first) == "$(totals a)" ]]
+# --reproducible-multifile is the same setting under another name.
+[[ $(totals repro) == "$(totals last)" ]]
+for ext in narrowPeak summits.bed; do cmp "$tmp/repro.$ext" "$tmp/last.$ext"; done
 for ext in narrowPeak summits.bed; do
   test -s "$tmp/pooled.$ext"
   cmp "$tmp/pooled.$ext" "$tmp/reverse.$ext"

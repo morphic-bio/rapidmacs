@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# --macs2: the subpeaks and genome-size names of MACS2 2.2.9.1; the subpeaks of
-# the default and of --macs3-legacy-summits; and the length options, by
+# The default, --macs2 and --macs-version 3.0.3: the subpeaks and genome-size
+# names of MACS2 2.2.9.1; --macs3: the subpeaks of MACS3 3.1.0 with one error
+# corrected, and of --macs3-legacy-summits; and the length options, by
 # RapidMACS's and MACS's names, for every format. The references are MACS2's,
 # MACS3 3.1.0's, and for the default subpeaks those of MACS3 main (1479c3c) with
 # paper/macs3-1479c3c-summit-slope.patch. Regenerate them with
@@ -32,6 +33,14 @@ check_case() {
   local x=bam args=(); case "${fmt}" in BEDPE) x=bedpe ;; BED) x=bed ;; esac
   args=(-f "${fmt}" -t "t.${x}"); [[ "${ctl}" == c ]] && args+=(-c "c.${x}")
   [[ "${fmt}" == BED || "${fmt}" == BAM ]] && args+=(--nomodel --extsize 200)
+  # A reference of MACS2 is the default, and each name of that mode must give
+  # it. A reference of MACS3 3.1.0, as released or corrected, needs --macs3
+  # (--macs3-legacy-summits implies it).
+  local modes=("${extra}") mode
+  case "${ref}" in
+    MACS2) modes=("" "--macs2" "--macs-version 3.0.3" "--macs-version 2.2.9.1") ;;
+    *) [[ "${extra}" == *--macs3* ]] || modes=("${extra} --macs3") ;;
+  esac
   if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
     local program="${MACS2}"
     case "${ref}" in 3.1.0) program="${MACS3_310}" ;; fixed) program="${MACS3_FIXED}" ;; esac
@@ -39,13 +48,14 @@ check_case() {
     mkdir -p "${GOLDEN}/${name}"; cp "ref_${name}"/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/${name}/"
   fi
   [[ -s "${GOLDEN}/${name}/x_peaks.narrowPeak" ]] || fail "${name}: the reference has no peaks"
-  local t out files; for t in 1 8; do
-    out="${name}_${t}"; mkdir -p "${out}"; files=(--outdir "${out}")
+  local t out files; for mode in "${modes[@]}"; do for t in 1 8; do
+    out="${name}_${t}"; rm -rf "${out}"; mkdir -p "${out}"; files=(--outdir "${out}")
     [[ "${fmt}" == BAMPE || "${fmt}" == BEDPE ]] && files=(--macs3-frag-narrowpeak "${out}/x_peaks.narrowPeak" --macs3-frag-summits "${out}/x_summits.bed")
-    "${CLI}" ${args[@]+"${args[@]}"} "$@" ${extra} -n x ${files[@]+"${files[@]}"} --peak-caller-threads "${t}" >"${out}/log" 2>&1 || fail "${name}: exit $?"
+    # shellcheck disable=SC2086
+    "${CLI}" ${args[@]+"${args[@]}"} "$@" ${mode} -n x ${files[@]+"${files[@]}"} --peak-caller-threads "${t}" >"${out}/log" 2>&1 || fail "${name}: exit $?"
     cmp "${out}/x_peaks.narrowPeak" "${GOLDEN}/${name}/x_peaks.narrowPeak" &&
-      cmp "${out}/x_summits.bed" "${GOLDEN}/${name}/x_summits.bed" || fail "${name} differs from ${ref} at ${t} threads"
-  done
+      cmp "${out}/x_summits.bed" "${GOLDEN}/${name}/x_summits.bed" || fail "${name} differs from ${ref} at ${t} threads (${mode:-default})"
+  done; done
   echo "PASS: ${name} equals ${ref}, $(wc -l < "${GOLDEN}/${name}/x_peaks.narrowPeak") rows"
 }
 for fmt in BAMPE BEDPE BED BAM; do
@@ -57,7 +67,7 @@ check_case BED_archr MACS2 BED t --macs2 -- -g hs -q 0.1 --keep-dup all --call-s
 check_case BEDPE_pycistopic MACS2 BEDPE t --macs2 -- -g hs -q 0.05 --keep-dup all --call-summits --nolambda
 check_case BEDPE_many_subpeaks MACS2 BEDPE t --macs2 -- -g 12000000 -p 0.05 --keep-dup all --call-summits --nolambda --min-length 200 --max-gap 150
 for g in hs mm ce dm; do check_case "BEDPE_g_${g}" MACS2 BEDPE c --macs2 -- -g "${g}" -p 0.01 --keep-dup 1; done
-# Without --macs2 the subpeaks follow 3.1.0, with one error corrected unless
+# With --macs3 the subpeaks follow 3.1.0, with one error corrected unless
 # --macs3-legacy-summits is given. Every format has a case that separates the
 # three sets.
 for spec in "BAMPE t -g hs -q 0.05 --min-length 100" "BEDPE t -g hs -q 0.05" "BEDPE c -g hs -q 0.05" "BED t -g hs -q 0.05" \
@@ -73,9 +83,9 @@ done
 check_case BEDPE_default_subpeaks 3.1.0 BEDPE c --macs3-legacy-summits -- -g hs -q 0.05 --keep-dup all --call-summits
 ! cmp -s "${GOLDEN}/BEDPE_default_subpeaks/x_summits.bed" "${GOLDEN}/BEDPE_c_subpeaks/x_summits.bed" || fail "the two versions are not separated"
 # The older single-end path, the paths that also write bedGraphs, and no other
-# options: a plain --call-summits is the default rule everywhere.
+# options: --macs3 --call-summits is the corrected rule everywhere.
 for rule in fixed 310; do
-  flag=(); [[ "${rule}" == 310 ]] && flag=(--macs3-legacy-summits)
+  flag=(--macs3); [[ "${rule}" == 310 ]] && flag=(--macs3-legacy-summits)
   "${CLI}" --macs-bed-input t.bed --macs-input-format BED --macs-bed-load-sort --nomodel --extsize 200 --keep-dup all --qvalue 0.05 \
     --effective-genome-size 2913022398 --call-summits ${flag[@]+"${flag[@]}"} --outdir "ls_${rule}" -n x >log 2>&1 || fail "load-and-sort path: exit $?"
   cmp "ls_${rule}/x_peaks.narrowPeak" "${GOLDEN}/BED_t_summits_${rule}/x_peaks.narrowPeak" || fail "load-and-sort path: ${rule} subpeaks"
@@ -100,7 +110,7 @@ check_case BED_both_subpeaks MACS2 BED c --macs2 -- -g hs -p 0.01 --keep-dup 1 -
 # RapidMACS's longer names are the same settings.
 for fmt in BAMPE BED; do
   x=bam; [[ "${fmt}" == BED ]] && x=bed
-  base=(-f "${fmt}" -t "t.${x}" -c "c.${x}" -g hs -p 0.01 --keep-dup 1 -n x); files=(--macs3-frag-narrowpeak long.np --macs3-frag-summits long.sm)
+  base=(-f "${fmt}" -t "t.${x}" -c "c.${x}" -g hs --macs3 -p 0.01 --keep-dup 1 -n x); files=(--macs3-frag-narrowpeak long.np --macs3-frag-summits long.sm)
   [[ "${fmt}" == BED ]] && { base+=(--nomodel --extsize 200); files=(--outdir long); }
   length=400; [[ "${fmt}" == BED ]] && length=250
   "${CLI}" ${base[@]+"${base[@]}"} --bdgpeakcall-min-len "${length}" ${files[@]+"${files[@]}"} >log 2>&1 || fail "${fmt} --bdgpeakcall-min-len"
@@ -127,7 +137,9 @@ echo "PASS: the length options reach every path under both names"
 
 refuse() { local pattern=$1 rc=0; shift; "${CLI}" "$@" >log 2>&1 || rc=$?; [[ "${rc}" == 2 ]] && grep -q -- "${pattern}" log || fail "$*: exit ${rc}, message $(tail -1 log)"; }
 awk 'BEGIN{OFS="\t"}{print $1,$2,$3,"b",1}' t.bedpe > t.frag
-refuse "MACS2 has no fragment-file input" -f FRAG -t t.frag -g hs --macs2 --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --macs2 --macs3 --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --macs3 --macs-version 3.0.3 --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "--macs-version requires 2.2.9.1, 3.0.3 or 3.1.0" -f BEDPE -t t.bedpe -g hs --macs-version 3.0.4 --macs3-frag-narrowpeak a --macs3-frag-summits b
 refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --macs2 --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
 "${CLI}" -f BEDPE -t t.bedpe -g hs --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
 grep -q -- "--macs3-legacy-summits has no effect without --call-summits" log || fail "no message for --macs3-legacy-summits alone"
@@ -136,8 +148,22 @@ grep -q -- "--macs3-legacy-summits has no effect without --call-summits" log || 
 refuse "not available for single-end input" -f BED -t t.bed -g hs --nomodel --bdgpeakcall-max-gap 0
 for o in --min-length --max-gap --bdgpeakcall-min-len --bdgpeakcall-max-gap; do for v in 1e3 10x abc "" -5; do
   refuse "Invalid value for ${o}: ${v}" -f BAMPE -t t.bam -g hs "${o}" "${v}" --macs3-frag-narrowpeak a --macs3-frag-summits b; done; done
-for spec in "hs 2700000000" "mm 1870000000" "ce 90000000" "dm 120000000" "5e6 5000000"; do
-  read -r g size <<<"${spec}"; for order in "--macs2 -g ${g}" "-g ${g} --macs2"; do
+# The names of genome sizes: MACS2's by default, MACS3's with --macs3 and for
+# fragment files, which MACS2 does not read. The option may stand anywhere.
+for spec in "hs 2700000000 2913022398" "mm 1870000000 2652783500" "ce 90000000 100286401" "dm 120000000 142573017" "5e6 5000000 5000000"; do
+  read -r g size size3 <<<"${spec}"
+  for order in "-g ${g}" "--macs2 -g ${g}" "-g ${g} --macs2" "-g ${g} --macs-version 3.0.3" "--macs-version 2.2.9.1 -g ${g}"; do
     "${CLI}" -f BEDPE -t t.bedpe ${order} -p 0.01 --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
-    grep -q "effective genome size ${size}\$" log || fail "${order} does not report ${size}: $(head -1 log)"; done; done
-echo "PASS: --macs2 reports its genome size and refuses fragment files"
+    grep -q "output as MACS2 2.2.9.1 and MACS3 3.0.3 .*effective genome size ${size}\$" log || fail "${order} does not report ${size}: $(head -1 log)"; done
+  for order in "--macs3 -g ${g}" "-g ${g} --macs3" "-g ${g} --macs-version 3.1.0"; do
+    "${CLI}" -f BEDPE -t t.bedpe ${order} -p 0.01 --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+    grep -q "output as MACS3 3.1.0 .*effective genome size ${size3}\$" log || fail "${order} does not report ${size3}: $(head -1 log)"; done
+  for order in "-g ${g}" "--macs2 -g ${g}" "--macs3 -g ${g}"; do
+    "${CLI}" -f FRAG -t t.frag ${order} -p 0.01 --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+    grep -q "effective genome size ${size3}\$" log || fail "FRAG ${order} does not report ${size3}: $(head -1 log)"; done
+done
+"${CLI}" -f BEDPE -t t.bedpe -p 0.01 --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+grep -q "effective genome size 2700000000\$" log || fail "the default genome size is not MACS2's hs"
+"${CLI}" -f FRAG -t t.frag -p 0.01 --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+grep -q "output as MACS3 3.0.3 on fragment files .*effective genome size 2913022398\$" log || fail "a fragment file does not follow MACS3 3.0.3"
+echo "PASS: each mode reports its version and genome size; two versions at once are refused"

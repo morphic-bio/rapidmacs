@@ -10,11 +10,13 @@ coordinate-sorted input without sorting it or keeping an entry per fragment.
 [BEDPE measurements](#bedpe-benchmark-against-macs3-310) against MACS3 v3.1.0 are
 below; those for the other formats will be published with the revised paper.
 
-**v1.2.0 changes two defaults.** Fragment files without a control and
-`--call-summits` now follow MACS3 v3.1.0 instead of v3.0.3. To reproduce the
-published results, add `--macs3-frag-summit-parity` to fragment-file calls and
-`--macs2` to calls with `--call-summits`; the scripts in `paper/scripts` do. See
-the [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md).
+**The default is the output of MACS2 2.2.9.1 and MACS3 v3.0.3** (`--macs2`), as it
+was before v1.2.0; `--macs3` gives the output of MACS3 v3.1.0, which was the default
+of v1.2.0 to v1.2.6. The two differ in the subpeaks of `--call-summits`, in the
+genome sizes behind `-g hs`, `mm`, `ce` and `dm`, and in the summits of fragment
+files without a control. [Byte identity](#byte-identity) says which MACS version
+each mode reproduces on each input; see also the
+[v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md).
 
 RapidMACS calls narrow peaks, with or without a matched input or IgG control,
 from fragment, BAMPE, BEDPE, or single-end BED or BAM input. It ships both as a
@@ -24,19 +26,22 @@ in-process on fragments it already holds.
 
 Identical means literally identical: the same bytes, not the same peaks within
 a tolerance. Anything computed from a RapidMACS peak or summit file returns
-exactly what it would have returned from the MACS3 file, because it is handed
+exactly what it would have returned from the MACS file, because it is handed
 the same file.
 
-The known differences from MACS3 come from errors in MACS3. On fragment files
-with more than about 8.4 million fragments within 10 kb of one position, MACS3
-v3.0.3 and v3.1.0 lose the local background for the rest of that chromosome, and
-RapidMACS does not. The [v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md)
-describe it, and it is reported to the MACS3 project as
+Where no option gives MACS3's file, the cause is an error in MACS3. On fragment
+files with more than about 8.4 million fragments within 10 kb of one position,
+MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of that
+chromosome, and RapidMACS does not. The
+[v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md) describe it, and it is
+reported to the MACS3 project as
 [issue 834](https://github.com/macs3-project/MACS/issues/834). With
-`--call-summits`, MACS3 v3.0.5 and later lose some summits (see the
+`--call-summits`, MACS3 v3.0.5 and later lose some summits, which `--macs3` keeps
+unless `--macs3-legacy-summits` is given (see the
 [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md)). With `--nolambda` and
 `-q`, and for fragment files with fragments near the start of a chromosome, the
-q-values and peaks can also differ.
+q-values and peaks can also differ. [Byte identity](#byte-identity) lists these
+cases.
 
 ## Scope
 
@@ -79,11 +84,13 @@ groups are read on several threads in pieces within chromosomes, cut at the
 same genomic positions in every file. With unindexed files, the input headers
 must agree on the order of shared references.
 
-The default `--bam-treatment-mean pooled` divides the total treatment fragment
-bases by the total treatment fragment count before duplicate capping. For
-MACS3 3.1.0 separate-file behavior, use `--bam-treatment-mean macs3-last`.
-This selects the pre-cap mean of the final treatment path in command-line
-order. Both modes use all treatment files for pileup and duplicate handling.
+By default the fragment length is the total treatment fragment bases divided
+by the total treatment fragment count before duplicate capping, over all the
+files, so the output does not depend on their order and equals that for the
+merged file. MACS2 and MACS3 take the length from the last treatment file;
+`--reproducible-multifile` does the same and reproduces their output for the
+same files in the same order (`--bam-treatment-mean macs3-last` is the older
+spelling). Both use all treatment files for pileup and duplicate handling.
 
 ## Building
 
@@ -180,26 +187,72 @@ time through the `FragmentIterator` interface in
 [include/rapidmacs/fragments.h](include/rapidmacs/fragments.h), so they can come
 from a file or straight out of an array the host already holds.
 
-## Output parity with MACS3
+## Byte identity
 
-Every narrowPeak and summit field matches MACS3 v3.1.0 — intervals, peak names,
-summit offsets and coordinates, signal values, p-scores and q-scores — and the
-full-file MD5 sums agree. This holds across single-cell ATAC-seq, bulk ATAC-seq,
-ChIP-seq, and CUT&RUN, on fragment and BAMPE input, with and without a control.
+Byte-identical means that the narrowPeak and summit files have the same bytes
+as those of a named MACS version given the same parameters: every field, the
+peak names included, and so the same MD5 sum. MACS2 2.2.9.1, MACS3 v3.0.3 and
+MACS3 v3.1.0 do not write the same files as one another on every input, so the
+statement is always about one version. RapidMACS has two modes, and each call
+reports its mode and its effective genome size on stderr.
 
-MACS3 v3.0.3, the reference of the published benchmarks, writes the same files
-except in three cases: the summits of fragment files without a control
-(`--macs3-frag-summit-parity` gives v3.0.3's), fragment files with a control,
-and `--call-summits`. `--call-summits` is also the one mode whose default differs
-from v3.1.0: it corrects an error by which v3.0.5 and later lose summits.
-`--macs3-legacy-summits` gives v3.1.0's, as far as they can be matched
-([methodology](docs/methodology.md), section 8.1).
+| Input | Default (also `--macs2`, `--macs-version 3.0.3`, `--macs-version 2.2.9.1`) | `--macs3` (also `--macs-version 3.1.0`) |
+|---|---|---|
+| BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
+| Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
+| Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
+| Any of these with `--call-summits` | the subpeaks of the versions above | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one error corrected |
+| Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
+| `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 
-`--macs2` gives the output of MACS2 2.2.9.1, the version that SCENIC+ pins and
-that ArchR and pycisTopic run by default. It differs from the default in two
-things: the subpeaks of `--call-summits` and the genome sizes behind `-g hs`,
-`mm`, `ce` and `dm`. Checked on 504 calls of BAMPE, BEDPE, BED and BAM input,
-with and without a control: peaks and summits are identical to MACS2's in all.
+**What the mode changes.** Three things: the subpeaks of `--call-summits`, the
+sizes behind the names of `-g`, and where the summit of a peak is placed on a
+fragment file without a control. Without `--call-summits` and with the genome
+size given as a number, both modes write the same files from BAMPE, BEDPE and
+single-end input.
+
+**Genome size.** MACS2 and MACS3 v3.0.3 read the names differently: `hs` is
+2.7e9 in MACS2 and 2,913,022,398 in MACS3. Given the same number they write the
+same files, and the default writes those. With a name, the default writes
+MACS2's files; to compare it with MACS3 v3.0.3, give the size as a number.
+
+**Fragment files.** MACS2 does not read them, so the default follows MACS3
+v3.0.3 there, with MACS3's sizes for the names of `-g`. With a control both
+modes follow v3.1.0, with `--call-summits` too: v3.0.3 reads the control windows
+through a strided array, and its output there is not usable.
+
+**Several BAM files per role.** MACS2 and MACS3 take the fragment length from
+the last treatment file, so their output depends on the order of the files. By
+default RapidMACS takes it from all the files: its output is then the same in
+any order and equals MACS's for the merged file. `--reproducible-multifile`
+takes it from the last file and reproduces MACS's output for the same files in
+the same order. Both hold in both modes.
+
+**`--call-summits`.** MACS places subpeaks by the sign of a smoothed slope, and
+its smoothing coefficients carry rounding errors that depend on the processor,
+so the same MACS can write different files on different machines. RapidMACS
+writes the same file on all of them. Identity with a released MACS under this
+option is therefore stated for the inputs and machine tested
+([methodology](docs/methodology.md), section 8.1). In v1.2.0, where the default
+mode was the option `--macs2`, it was checked against MACS2 2.2.9.1 on 504 calls
+of BAMPE, BEDPE, BED and BAM input, with and without a control: peaks and
+summits were identical in all.
+
+**Where no option gives MACS's file.**
+
+- Fragment files with more than about 8.4 million fragments within 10 kb of one
+  position. MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of
+  the chromosome, an error
+  ([issue 834](https://github.com/macs3-project/MACS/issues/834)); RapidMACS
+  keeps it.
+- `--nolambda` with `-q`, when no q-score falls to 0. MACS3 sets the q-score of
+  the lowest p-score to 0, an error; MACS2 does not, and RapidMACS writes
+  MACS2's file in both modes.
+- Fragment files with fragments within a background window of the start of a
+  chromosome. MACS3 does not clip the windows there and can write a negative
+  start or `nan`; RapidMACS clips them at 0.
+- BEDPE with six mate columns. MACS takes columns 2 and 3 as the fragment,
+  RapidMACS the span of both mates.
 
 Summit BED scores follow MACS3's selected score column: p-score for `-p`,
 q-score for `-q`.
@@ -217,14 +270,16 @@ runs, so an exported `.bdg` does not show them.
 | Input | MACS3 3.0.3 | MACS3 3.1.0 | RapidMACS |
 |---|---|---|---|
 | BAMPE, BEDPE, single-end | where the depth of any one window changes | the same | the same |
-| FRAG, no control | the same | where the scaled value of the treatment or the window changes, held at the genome background or above | 3.1.0; 3.0.3 with `--macs3-frag-summit-parity` |
-| FRAG with a control | not usable: it reads the windows through a strided array | where any one window's scaled value changes, held at the genome background or above | 3.1.0 |
+| FRAG, no control | the same | where the scaled value of the treatment or the window changes, held at the genome background or above | 3.0.3 by default; 3.1.0 with `--macs3` |
+| FRAG with a control | not usable: it reads the windows through a strided array | where any one window's scaled value changes, held at the genome background or above | 3.1.0 in both modes |
 
-MACS3 v3.0.4 has v3.0.3's rules, and v3.0.5 has v3.1.0's. The option changes
-nothing on other input, or with `--call-summits`, and says so. Intervals and
-bedGraphs do not depend on it; a peak's signal, p-score and q-score are those of
-its summit, so they can change with it. Through RapidMACS v1.1.4 the rule of
-v3.0.3 was the default for fragment files without a control.
+MACS3 v3.0.4 has v3.0.3's rules, and v3.0.5 has v3.1.0's. Intervals and
+bedGraphs do not depend on the rule; a peak's signal, p-score and q-score are
+those of its summit, so they can change with it. The rule of v3.0.3 was the
+default through RapidMACS v1.1.4 and is again from v1.3.0; v1.2.0 to v1.2.6 used
+that of v3.1.0 by default. `--macs3-frag-summit-parity` and
+`--no-macs3-frag-summit-parity` still select the rule alone, for fragment files
+without a control and without `--call-summits`.
 
 **Score-table arithmetic.** The callpeak path retains MACS3's float32 lambda
 for Poisson scoring and uses its float32 p/q-table arithmetic. The bedGraph
@@ -263,23 +318,24 @@ bin/rapidmacs --preset shiftTAG -f FRAG \
 **Output.** Two files. `atac.narrowPeak` is ENCODE narrowPeak: chromosome,
 start, end, peak name, score, strand, signal, p-score, q-score, summit offset.
 `atac.summits.bed` is BED5, one row per summit. Expect **50,003 peaks** and
-these exact checksums, which are also what MACS3 v3.1.0 produces from the same
+these exact checksums, which are also what MACS3 v3.0.3 produces from the same
 input:
 
 ```
 $ wc -l < atac.narrowPeak
 50003
 $ md5sum atac.narrowPeak atac.summits.bed
-31426377a2227604b891906a215983cd  atac.narrowPeak
-1b69c8c212810861f92bcd20c38ab050  atac.summits.bed
+2077210f5a17e3b3468322f24d58c4d9  atac.narrowPeak
+985476e20997e9ed930ed55d9f0a3f1a  atac.summits.bed
 ```
 
 The checksums cover the whole file, peak names included, so they hold for `-n
-atac`. The paper's checksums of this dataset (`2c0de7c5…` and `c3805d1d…`) are
-those of MACS3 v3.0.3 and `-n atac_treatment_only`: add
-`--macs3-frag-summit-parity` and use that name. With `-n atac`, v3.0.3's are
-`2077210f…` and `985476e2…`; 902 of the 50,003 summits differ from v3.1.0's, and
-no peak interval does.
+atac`. With `-n atac_treatment_only` they are the paper's,
+`2c0de7c506514b0afef1e4339c386c9f` and `c3805d1d3744ed78e3d589a523ad0b09`. With
+`--macs3` and `-n atac` they are those of MACS3 v3.1.0,
+`31426377a2227604b891906a215983cd` and `1b69c8c212810861f92bcd20c38ab050`, which
+were the default of RapidMACS v1.2.0 to v1.2.6; 902 of the 50,003 summits differ
+between the two, and no peak interval does.
 
 Runtime is about 20 s at 8 threads on the reference host. If the checksums
 differ, please open an issue rather than working around it.
@@ -362,7 +418,8 @@ and the SHA-256 of each MACS3 executable and input.
 `callpeak -f BEDPE` of RapidMACS v1.2.0 and MACS3 v3.1.0 on public data, on
 2026-12-01. v1.2.6 writes the same peak and summit files as v1.2.0 on the
 CUT&RUN and ChIP-seq sets, with and without the control; its times were not
-measured again.
+measured again. From v1.3.0 these calls need `--macs3`, for which `-g hs` is
+MACS3's size as it was in v1.2.0; the option changes no computation.
 368 runs, and 40 in a repeat of one set; none failed. In every set, all runs of
 all programs wrote the same peak and summit files.
 
@@ -444,15 +501,16 @@ different fragment by design.
 The three tools that most often re-call peaks on data a pipeline has already
 produced were checked against their exact command lines: Signac, ArchR (BED,
 `--nolambda --call-summits`), and SCENIC+/pycisTopic (BEDPE, likewise). All
-three default to `macs2` and can be pointed at `macs3`. On the full PBMC 100K
-workflow input, RapidMACS reproduces the narrowPeak and summit files byte for
-byte: those of MACS3 v3.0.3 for Signac, and those of v3.1.0 for ArchR (12,900
-rows) and pycisTopic (9,164 rows) with `--macs3-legacy-summits`. By default
-`--call-summits` corrects an error of v3.0.5 and later, which lose some summits:
-178 and 205 of those rows move. With `--macs2` the files are those of MACS2
-2.2.9.1. MACS2 and
-MACS3 through v3.0.4 have five errors in their subpeak code, corrected in
-v3.0.5; see
+three run `macs2` by default and can be pointed at `macs3`. On the full PBMC
+100K workflow input, RapidMACS reproduces the narrowPeak and summit files byte
+for byte. By default they are those of MACS2 2.2.9.1, which MACS3 v3.0.3 and
+v3.0.4 also write on these commands given the same genome size. With `--macs3-legacy-summits` they are
+those of MACS3 v3.1.0 for ArchR (12,900 rows) and pycisTopic (9,164 rows),
+whose commands use `--call-summits`; the Signac command does not, and every
+version writes the same files for it. With `--macs3` alone, `--call-summits`
+corrects an error of v3.0.5 and later, which lose some summits: 178 and 205 of
+those rows move. MACS2 and MACS3 through v3.0.4 have five errors in their
+subpeak code, corrected in v3.0.5; see
 [methodology](docs/methodology.md), section 8.1, for what "byte for byte" can
 mean for that option.
 Commands and checksums are in
@@ -493,6 +551,9 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
+- [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) — the default is again the
+  output of MACS2 2.2.9.1 and MACS3 v3.0.3; `--macs3`, `--macs-version` and
+  `--reproducible-multifile`.
 - [v1.2.6 release notes](docs/RELEASE_NOTES_v1.2.6.md) — corrections to `-B`;
   several BAM files per role and the largest chromosomes on more threads.
 - [v1.2.5 release notes](docs/RELEASE_NOTES_v1.2.5.md) — `-B`, the bedGraphs

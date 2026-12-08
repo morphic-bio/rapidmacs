@@ -221,3 +221,8 @@ pins write the same files. The subpeaks changed in 3.0.5.
 With `--macs2`, RapidMACS 1.2.0 writes the files marked A for ArchR and
 pycisTopic, with `--macs3-legacy-summits` those marked B. By default it writes
 those of 3.1.0 with the correction above.
+
+From RapidMACS 1.3.0 the files marked A are the default (`--macs2` names the
+default mode), `--macs3` gives those of 3.1.0 with the correction, and
+`--macs3-legacy-summits` those marked B. No computation changed; the commands of
+`scripts/run_workflow_tool_audit.sh` already pass `--macs2`.

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Streamed BEDPE, and fragment files with and without a control, against frozen
 # MACS3 references. BEDPE: 3.0.3 and 3.1.0 write the same files. Fragment files:
-# 3.1.0 by default and 3.0.3 with --macs3-frag-summit-parity; with a control
-# 3.1.0 only, because 3.0.3 reads those windows through a strided array. The
+# 3.0.3 by default and 3.1.0 with --macs3; with a control 3.1.0 in both modes,
+# because 3.0.3 reads those windows through a strided array. A reference of
+# 3.1.0 is called with --macs3. A reference of 3.0.3 is the default; where its
+# command has -g hs on BEDPE, RapidMACS gets 2913022398, the size MACS3 reads
+# for that name (the default mode reads MACS2's). The
 # cases with a small genome size put windows under the genome background, where
 # a boundary can leave treatment and background unchanged and still move a
 # summit. Regenerate the references with
@@ -55,6 +58,13 @@ check_case() {
     def) flag=macs3-frag-summit-parity ;;
     *) fail "unknown option set ${opt}" ;;
   esac
+  local rargs=("$@") i
+  case "${version}" in
+    3.1.0|fixed) [[ "${BOTH_MODES:-0}" == 1 ]] || rapid+=(--macs3) ;;
+    *) if [[ "${fmt}" != FRAG ]]; then
+         for i in "${!rargs[@]}"; do [[ "${rargs[i]}" == hs ]] && rargs[i]=2913022398; done
+       fi ;;
+  esac
   if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
     local v
     local versions=(3.0.3 3.1.0); [[ "${version}" == fixed ]] && versions=(fixed)
@@ -84,7 +94,7 @@ check_case() {
       tracks) more=(--frag-lambda-bdg "${out}/l.bdg" --peak-caller-threads 4) ;;
     esac
     cargs=(); [[ "${ctl}" == - ]] || cargs=(-c "${c}")
-    "${CLI}" -f "${fmt}" -t "${t}" ${cargs[@]+"${cargs[@]}"} ${cut[@]+"${cut[@]}"} -n x "$@" ${rapid[@]+"${rapid[@]}"} ${more[@]+"${more[@]}"} \
+    "${CLI}" -f "${fmt}" -t "${t}" ${cargs[@]+"${cargs[@]}"} ${cut[@]+"${cut[@]}"} -n x "${rargs[@]}" ${rapid[@]+"${rapid[@]}"} ${more[@]+"${more[@]}"} \
       --macs3-frag-narrowpeak "${out}/x.narrowPeak" --macs3-frag-summits "${out}/x.summits.bed" \
       >"${out}/log" 2>&1 || fail "${name} ${opt} ${variant}: exit $?"
     same "${out}" "${name}" "${name} ${opt} ${variant}"
@@ -128,6 +138,7 @@ for opt in def old; do
   check_case frag_tc_odd 3.1.0 frag c "${opt}" -g hs
 done
 CUT="-p 0.01" check_case frag_t_odd_303 3.0.3 frag - old -g hs
+CUT="-p 0.01" check_case frag_t_odd_303 3.0.3 frag - def -g hs
 CUT="-p 0.01" check_case frag_t_odd_310 3.1.0 frag - def -g hs
 WINDOWS="llocal=4999 slocal=999" check_case bedpe_tc_odd2 3.0.3 bedpe c def -g hs --keep-dup 1
 unset WINDOWS
@@ -144,7 +155,7 @@ if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
 fi
 for threads in 1 8; do
   out="${WORK}/bampe_odd_${threads}"; mkdir -p "${out}"
-  "${CLI}" -f BAMPE -t "${BAM}" -g hs -q 0.05 --keep-dup 1 -n x --frag-lambda-llocal 10001 \
+  "${CLI}" -f BAMPE -t "${BAM}" -g 2913022398 -q 0.05 --keep-dup 1 -n x --frag-lambda-llocal 10001 \
     --peak-caller-threads "${threads}" --macs3-frag-narrowpeak "${out}/x.narrowPeak" \
     --macs3-frag-summits "${out}/x.summits.bed" >"${out}/log" 2>&1
   same "${out}" bampe_t_odd "BAMPE with an odd local window, ${threads} threads"
@@ -162,12 +173,19 @@ differ="$(diff "${WORK}/lambda_no.bdg" "${WORK}/lambda_yes.bdg" | grep -c '^<' |
 echo "PASS: BAMPE with an odd local window: $(wc -l < "${GOLDEN}/bampe_t_odd/x_peaks.narrowPeak") peaks"
 
 check_case frag_t_low_303 3.0.3 frag - old -g 1500000
+check_case frag_t_low_303 3.0.3 frag - def -g 1500000
 check_case frag_t_low_310 3.1.0 frag - def -g 1500000
 # The option that names the default, where there are two rules and where not.
 check_case frag_t_low_310 3.1.0 frag - new -g 1500000
 check_case bedpe_tc_low 3.0.3 bedpe c new -g 1500000 --keep-dup 1
 check_case frag_tc_low 3.1.0 frag c new -g 1500000
 RAPID=--macs3-legacy-summits CUT="-p 0.01" check_case frag_t_sub 3.1.0 frag - new -g 4000000 --call-summits
+# The default on a fragment file with --call-summits: the subpeaks of MACS3 3.0.3.
+CUT="-p 0.01" check_case frag_t_sub_303 3.0.3 frag - def -g 4000000 --call-summits
+# A fragment file with a control follows 3.1.0 in the default mode too, with and
+# without --call-summits: MACS2 does not read it, and 3.0.3 differs.
+BOTH_MODES=1 check_case frag_tc_low 3.1.0 frag c def -g 1500000
+BOTH_MODES=1 check_case frag_tc_sub_fixed fixed frag c def -g hs --call-summits
 # --call-summits follows 3.1.0 for every format, with one error corrected unless
 # --macs3-legacy-summits is given; 3.0.3 differs on each of these. For fragment
 # files without a control it decides the summit rule alone.

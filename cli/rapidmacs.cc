@@ -44,6 +44,10 @@ void Usage() {
          "  --treatment|-t, --input|-i  Treatment fragments/BAMPE/BEDPE input\n"
          "  --control|-c PATH            Optional matched input/IgG control\n"
          "    For BAMPE peak calls, -t and -c each accept multiple coordinate-sorted files.\n"
+         "    The fragment length is the mean over all the treatment files.\n"
+         "  --reproducible-multifile  Several BAMPE files: take the fragment length from the last\n"
+         "                treatment file, as MACS2 and MACS3 do. Reproduces their output for the\n"
+         "                same files in the same order (same as --bam-treatment-mean macs3-last)\n"
          "  --bam-treatment-mean {pooled,macs3-last}  Pre-cap fragment mean (default: pooled)\n"
          "  --format|-f {FRAG,BAMPE,BEDPE,BED,BAM}  Input format (default: FRAG;\n"
          "                accepts 5-col barcoded or 7-col Chromap bulk fragments).\n"
@@ -70,10 +74,16 @@ void Usage() {
          "  --slocal N  Small control window for a single-end control (default: 1000)\n"
          "  --macs-bed-load-sort  Use the older single-end path that collects and sorts tags\n"
          "  --nolambda  Use genome-wide background only; skip local-window work\n"
-         "  --call-summits  Call multiple subpeak summits by the rules of MACS3 3.1.0, with one error\n"
-         "                  corrected (or as MACS2 with --macs2)\n"
-         "  --macs3-legacy-summits  --call-summits without that correction, as MACS3 3.0.5 to 3.1.0\n"
-         "  --macs2         Subpeaks and -g names (hs, mm, ce, dm) of MACS2 2.2.9.1; not for FRAG\n"
+         "  --macs2, --macs-version 3.0.3  Output as MACS2 2.2.9.1 and MACS3 3.0.3 (the default):\n"
+         "                  their subpeaks with --call-summits; -g names (hs, mm, ce, dm) with\n"
+         "                  MACS2's sizes; fragment files, which MACS2 does not read, as MACS3\n"
+         "                  3.0.3 without a control (its summits and its -g sizes).\n"
+         "                  --macs-version 2.2.9.1 is the same.\n"
+         "  --macs3, --macs-version 3.1.0  Output as MACS3 3.1.0: its -g sizes, its fragment-file\n"
+         "                  summits, and with --call-summits its subpeaks with one error corrected\n"
+         "  --call-summits  Call multiple subpeak summits, by the rules of the version chosen\n"
+         "  --macs3-legacy-summits  With --macs3: --call-summits without the correction, as MACS3\n"
+         "                  3.0.5 to 3.1.0 (implies --macs3)\n"
          "  --min-length N / --max-gap N  Minimum peak length and largest gap to join (0 = default)\n"
          "  --treatment-reader CMD / --control-reader CMD  Run CMD with the input path as its "
          "final argument; read BAM from stdout. Use -t - or -c - for stdin.\n"
@@ -89,7 +99,8 @@ void Usage() {
          "  --frag-pileup-macs3-uint8-counts  Coerce fragment weights through uint8 (MACS3 "
          "PETrackII); recommended for byte-for-byte parity vs macs3 pileup\n"
          "  --macs3-frag-summit-parity  FRAG without a control: summits as MACS3 3.0.4 and earlier\n"
-         "                place them (default: 3.0.5 and later)\n"
+         "                place them (the default; --macs3 or --no-macs3-frag-summit-parity gives\n"
+         "                those of 3.0.5 and later)\n"
          "  --frag-lambda-bdg  MACS3 `control_lambda` diagnostic (matched control, or "
          "treatment-derived llocal when no control is supplied)\n"
          "  --frag-lambda-effective-genome N  -g size (default 2913022398 = hs GRCh38)\n"
@@ -367,8 +378,8 @@ bool ParseWindowWidth(const std::string& option, const std::string& s, long leas
 
 // Effective genome size: a MACS3 shortcut or a positive number, also in the
 // 2.7e9 form MACS3 takes. Anything else is refused: atoll read 2.7e9 as 2.
-// The names stand for MACS3's sizes, or for MACS2's (OptValidator.efgsize) with
-// --macs2.
+// The names stand for MACS2's sizes (OptValidator.efgsize) in the default mode,
+// --macs2, and for MACS3's with --macs3 and for fragment files.
 bool ParseGenomeSize(const std::string& option, const std::string& s, bool macs2, int64_t* size) {
   if (s == "hs") *size = macs2 ? 2700000000LL : 2913022398LL;
   else if (s == "mm") *size = macs2 ? 1870000000LL : 2652783500LL;
@@ -498,7 +509,9 @@ int main(int argc, char** argv) {
   double macs_bed_broad_cutoff = 0.1;
   bool macs_no_lambda = false;
   bool macs_bed_call_summits = false;
-  bool macs2 = false;
+  // The output follows MACS2 2.2.9.1 and MACS3 3.0.3 (the default, --macs2,
+  // --macs-version 3.0.3) or MACS3 3.1.0 (--macs3, --macs-version 3.1.0).
+  bool macs2 = true;
   bool macs310_subpeaks = false;
   std::string macs_bed_treat_bdg;
   std::string macs_bed_lambda_bdg;
@@ -515,6 +528,7 @@ int main(int argc, char** argv) {
   bool macs3_frag_summit_parity = false;  // the summit rule of MACS3 3.0.4 and earlier
   const char* summit_option = nullptr;
   int64_t frag_lambda_effective_genome = 2913022398LL;  // MACS3 Constants.EFFECTIVEGS["hs"]
+  std::string frag_gsize_arg;  // -g as given, to read its name again for fragment files
   int32_t frag_lambda_slocal = 1000;
   int32_t frag_lambda_llocal = 10000;
   bool frag_lambda_slocal_explicit = false;
@@ -552,8 +566,38 @@ int main(int argc, char** argv) {
   using chromap::peaks::StreamPeakScoreMode;
   auto stream_score_mode = StreamPeakScoreMode::automatic;
   int peak_caller_threads = 1;
-  // --macs2 changes what -g hs means, wherever it stands.
-  for (int i = 1; i < argc; ++i) macs2 = macs2 || std::strcmp(argv[i], "--macs2") == 0;
+  // The version changes what -g hs means, wherever its option stands.
+  {
+    bool legacy_asked = false, macs310_asked = false, legacy_summits_asked = false;
+    for (int i = 1; i < argc; ++i) {
+      const std::string a = argv[i];
+      if (a == "--macs2") {
+        legacy_asked = true;
+      } else if (a == "--macs3") {
+        macs310_asked = true;
+      } else if (a == "--macs3-legacy-summits") {
+        legacy_summits_asked = true;
+      } else if (a == "--macs-version") {
+        const std::string v = i + 1 < argc ? argv[++i] : "";
+        if (v == "2.2.9.1" || v == "3.0.3") {
+          legacy_asked = true;
+        } else if (v == "3.1.0") {
+          macs310_asked = true;
+        } else {
+          std::cerr << "--macs-version requires 2.2.9.1, 3.0.3 or 3.1.0\n";
+          return 2;
+        }
+      }
+    }
+    if (legacy_asked && macs310_asked) {
+      std::cerr << "--macs2 (MACS2 2.2.9.1, MACS3 3.0.3) and --macs3 (MACS3 3.1.0) ask for the "
+                   "output of different programs; give one of them\n";
+      return 2;
+    }
+    // --macs3-legacy-summits names subpeaks that only MACS3 3.0.5 to 3.1.0 write.
+    macs2 = !macs310_asked && !(legacy_summits_asked && !legacy_asked);
+  }
+  macs3_frag_summit_parity = macs2;
   if (macs2) ParseGenomeSize("-g", "hs", true, &frag_lambda_effective_genome);
   if (macs2) ParseGenomeSize("-g", "hs", true, &macs_bed_effective_genome_size);
 
@@ -577,6 +621,8 @@ int main(int argc, char** argv) {
       (is_control ? control : input) = files.front();
     } else if (a == "-B" || a == "--bdg") {
       bedgraph = true;
+    } else if (a == "--reproducible-multifile") {
+      bam_mean_mode = "macs3-last";
     } else if (a == "--bam-treatment-mean") {
       if (i + 1 == argc || ((bam_mean_mode = argv[++i]) != "pooled" && bam_mean_mode != "macs3-last")) {
         std::cerr << "--bam-treatment-mean requires pooled or macs3-last\n";
@@ -771,8 +817,10 @@ int main(int argc, char** argv) {
       macs_bed_broad_cutoff_explicit = true;
     } else if (a == "--nolambda") {
       macs_no_lambda = true;
-    } else if (a == "--macs2") {
+    } else if (a == "--macs2" || a == "--macs3") {
       // read before this loop
+    } else if (a == "--macs-version") {
+      ++i;  // read before this loop
     } else if (a == "--macs3-legacy-summits") {
       macs310_subpeaks = true;
     } else if (a == "--call-summits") {
@@ -845,6 +893,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       if (!ParseGenomeSize(a, argv[++i], macs2, &frag_lambda_effective_genome)) return 2;
+      frag_gsize_arg = argv[i];
     } else if (a == "--gsize" || a == "-g") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -852,6 +901,7 @@ int main(int argc, char** argv) {
       }
       gsize_explicit = true;
       if (!ParseGenomeSize(a, argv[++i], macs2, &frag_lambda_effective_genome)) return 2;
+      frag_gsize_arg = argv[i];
     } else if (a == "--frag-lambda-llocal") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -1323,19 +1373,30 @@ int main(int argc, char** argv) {
   if (macs310_subpeaks && !macs_bed_call_summits) {
     std::cerr << "[RapidMACS] --macs3-legacy-summits has no effect without --call-summits\n";
   }
+  // MACS2 does not read fragment files. In the default mode they follow MACS3
+  // 3.0.3, the last release of MACS2's line that reads them, so a name given
+  // to -g stands for MACS3's size there.
   if (macs2 && !macs_bed_surface && input_format == "FRAG") {
-    std::cerr << "--macs2: MACS2 has no fragment-file input; give the fragments as -f BEDPE "
-                 "--keep-dup all, or leave --macs2 out\n";
-    return 2;
+    ParseGenomeSize("-g", frag_gsize_arg.empty() ? "hs" : frag_gsize_arg, false,
+                    &frag_lambda_effective_genome);
   }
-  if (macs2) {
-    std::cerr << "[RapidMACS] --macs2: subpeaks and genome-size names of MACS2 2.2.9.1; effective "
-                 "genome size "
-              << (macs_bed_surface && (macs_bed_egs_explicit || !gsize_explicit)
-                      ? macs_bed_effective_genome_size
-                      : frag_lambda_effective_genome)
-              << "\n";
-  }
+  // A fragment file with a control follows MACS3 3.1.0 in both modes, with
+  // --call-summits too: MACS2 does not read it and 3.0.3's windows are not
+  // usable there, so there are no legacy subpeaks to reproduce.
+  const bool legacy_subpeaks =
+      macs2 && (macs_bed_surface || input_format != "FRAG" || control.empty());
+  std::cerr << "[RapidMACS] output as "
+            << (!macs2 ? "MACS3 3.1.0 (--macs3)"
+                : macs_bed_surface || input_format != "FRAG"
+                    ? "MACS2 2.2.9.1 and MACS3 3.0.3 (the default; --macs3 gives MACS3 3.1.0)"
+                : control.empty()
+                    ? "MACS3 3.0.3 on fragment files (the default; --macs3 gives MACS3 3.1.0)"
+                    : "MACS3 3.1.0 on fragment files with a control (in both modes)")
+            << "; effective genome size "
+            << (macs_bed_surface && (macs_bed_egs_explicit || !gsize_explicit)
+                    ? macs_bed_effective_genome_size
+                    : frag_lambda_effective_genome)
+            << "\n";
   if (macs_bed_surface && max_gap_explicit && bdgpeakcall_max_gap == 0) {
     std::cerr << "--bdgpeakcall-max-gap 0 is not available for single-end input\n";
     return 2;
@@ -1376,21 +1437,24 @@ int main(int argc, char** argv) {
   const bool need_macs3_frag_np =
       !macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty();
   // Only fragment files without a control have two summit rules: that of MACS3
-  // 3.0.5 and later, the default, and that of 3.0.4 and earlier. MACS3 3.0.3
-  // and 3.1.0 place the same BAMPE and BEDPE summits, fragment files with a
-  // control follow 3.1.0 (3.0.3 reads those windows through a strided array),
-  // and --call-summits decides the rule alone.
+  // 3.0.4 and earlier, the default, and that of 3.0.5 and later, with --macs3.
+  // MACS3 3.0.3 and 3.1.0 place the same BAMPE and BEDPE summits, fragment
+  // files with a control follow 3.1.0 in both modes (3.0.3 reads those windows
+  // through a strided array), and with --call-summits the version alone
+  // decides: the subpeaks of 3.0.3 need its rows.
   if (!macs_bed_surface) {
     const bool two_rules = input_format == "FRAG" && control.empty();
     if (summit_option != nullptr && (!two_rules || macs_bed_call_summits)) {
       std::cerr << "[RapidMACS] " << summit_option << " has no effect on " << input_format
                 << (!two_rules && input_format != "FRAG"
                         ? " input: MACS3 3.0.3 and 3.1.0 place the same summits"
-                    : two_rules ? " input with --call-summits: the subpeaks follow MACS3 3.1.0"
+                    : two_rules ? " input with --call-summits: the subpeaks follow the version "
+                                  "chosen (--macs2 or --macs3)"
                                 : " input with a control: its summits follow MACS3 3.1.0")
                 << "\n";
     }
-    macs3_frag_summit_parity = !two_rules || (macs3_frag_summit_parity && !macs_bed_call_summits);
+    macs3_frag_summit_parity =
+        !two_rules || (macs_bed_call_summits ? macs2 : macs3_frag_summit_parity);
   }
   // Text fragments (BEDPE, and FRAG with a control) stream when only the
   // peak files are wanted: the bedGraph and legacy outputs need fragments.
@@ -1930,7 +1994,7 @@ int main(int argc, char** argv) {
     pr.scale_to_large = scale_to_large;
     pr.no_lambda = macs_no_lambda;
     pr.call_summits = macs_bed_call_summits;
-    pr.macs2_subpeaks = macs2;
+    pr.macs2_subpeaks = legacy_subpeaks;
     pr.macs310_subpeaks = macs310_subpeaks;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.peak_caller_threads = peak_caller_threads;
@@ -2282,7 +2346,7 @@ int main(int argc, char** argv) {
     pr.fragment_windows = input_format == "FRAG";
     pr.no_lambda = macs_no_lambda;
     pr.call_summits = macs_bed_call_summits;
-    pr.macs2_subpeaks = macs2;
+    pr.macs2_subpeaks = legacy_subpeaks;
     pr.macs310_subpeaks = macs310_subpeaks;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.peak_caller_threads = peak_caller_threads;

@@ -34,7 +34,7 @@ trap 'rm -rf "${WORK}"' EXIT
 echo "[smoke:${ASSAY}] BAMPE treatment/control parity ..."
 timed "${WORK}/time.log" "${CLI}" \
   --preset "${PRESET}" -f BAMPE -t "${TREATMENT}" -c "${CONTROL}" \
-  -g hs -q 0.05 -n "${NAME}" --out-prefix "${WORK}/candidate" \
+  -g 2913022398 -q 0.05 -n "${NAME}" --out-prefix "${WORK}/candidate" \
   >"${WORK}/run.stdout" 2>"${WORK}/run.stderr"
 
 candidate_np="${WORK}/candidate.narrowPeak"

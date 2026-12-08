@@ -2,7 +2,9 @@
 
 `rapidmacs` replaces `macs3 callpeak` for narrow peak calling. It reads
 fragments, BAMPE, BEDPE, or single-end BED or BAM and writes narrowPeak and summit
-files byte-identical to MACS3 v3.1.0 (the README lists where v3.0.3 differs).
+files byte-identical to those of MACS2 2.2.9.1 and MACS3 v3.0.3 by default, and to
+those of MACS3 v3.1.0 with `--macs3` (the README's section on byte identity says
+which version each mode reproduces on each input).
 
 `rapidmacs --help` prints the full flag list. This page explains what the
 flags mean and which ones you actually need.
@@ -37,6 +39,7 @@ parsing, so **any explicit flag placed after it wins**. Put `--preset` first.
 | `-t`, `--treatment`, `-i`, `--input` | Required treatment input. For BAMPE peak calls, supply one or more coordinate-sorted BAMs. |
 | `-c`, `--control` | Matched input or IgG control. Required by `--preset chip`. For BAMPE peak calls, supply one or more coordinate-sorted BAMs. |
 | `--bam-treatment-mean {pooled,macs3-last}` | BAMPE peak calls. The default `pooled` divides total treatment fragment bases by total treatment fragments before duplicate capping. `macs3-last` uses the pre-cap mean of the final treatment path in command-line order. |
+| `--reproducible-multifile` | Several BAMPE files: the same as `--bam-treatment-mean macs3-last`. MACS2 and MACS3 take the fragment length from the last treatment file, so this reproduces their output for the same files in the same order. Without it the output equals theirs for the merged file and does not depend on the order. |
 | `-f`, `--format {FRAG,BAMPE,BEDPE}` | Input format. Default `FRAG`. |
 | `-n`, `--name NAME` | Peaks are named `<NAME>_peak_<i>`. Defaults to `NA`, as MACS3 does. |
 | `--keep-dup {all,N}` | Keep all duplicate coordinates, or at most `N`. Default `1`. BAMPE/BEDPE/BED only — FRAG counts are already collapsed, so FRAG always keeps all and a non-`all` value warns and is overridden. |
@@ -58,7 +61,7 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 |---|---|---|
 | `-q`, `--qvalue Q` | 0.05 in `chip`/`cutrun` | q-value cutoff |
 | `-p`, `--pvalue P` | — | p-value cutoff; mutually exclusive with `-q` |
-| `-g`, `--gsize {hs,mm,ce,dm,N}` | `hs` (2913022398) | effective genome size; `N` may be written as `2700000000` or `2.7e9` |
+| `-g`, `--gsize {hs,mm,ce,dm,N}` | `hs` | effective genome size; `N` may be written as `2700000000` or `2.7e9`. The names stand for MACS2's sizes by default (`hs` 2.7e9, `mm` 1.87e9, `ce` 9e7, `dm` 1.2e8) and for MACS3's with `--macs3` and on fragment files (2913022398, 2652783500, 100286401, 142573017). Each run reports the size it used |
 | `--bdgpeakcall-cutoff X` | 5 | `-log10` score cutoff on the FRAG path |
 | `--macs3-frag-pvalue P` | 1e-5 | sets the cutoff from a raw p-value |
 | `--macs3-frag-qvalue Q` | — | q-value form; mutually exclusive with an explicit p-value |
@@ -69,9 +72,10 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--scale-to {small,large}` | `small` | treatment/control depth target |
 | `--to-large` | — | alias for `--scale-to large` |
 | `--nolambda` | off | genome-wide background only; skips local-window work |
-| `--call-summits` | off | the smoothed-signal subpeak algorithm of MACS3 3.1.0 with one error corrected, or of MACS2 with `--macs2`; emits `1a`, `1b`, … names |
-| `--macs3-legacy-summits` | off | with `--call-summits`: without that correction, as MACS3 3.0.5 to 3.1.0 write them. They lose summits whose smoothed slope is exactly 0, and which ones depends on the processor ([methodology](methodology.md), section 8.1). Not with `--macs2` |
-| `--macs2` | off | MACS2 2.2.9.1: its subpeaks, and its sizes for `-g hs` (2.7e9, also the default), `mm` (1.87e9), `ce` (9e7) and `dm` (1.2e8). Everything else is the same in both. Not for FRAG, which MACS2 does not read |
+| `--macs2`, `--macs-version 3.0.3`, `--macs-version 2.2.9.1` | the default | the output of MACS2 2.2.9.1 and MACS3 3.0.3: their subpeaks with `--call-summits`, and MACS2's sizes for `-g hs`, `mm`, `ce` and `dm`. Fragment files, which MACS2 does not read, follow MACS3 3.0.3 without a control (its summits and its `-g` sizes) and MACS3 3.1.0 with one. The three spellings are the same mode |
+| `--macs3`, `--macs-version 3.1.0` | off | the output of MACS3 3.1.0: its `-g` sizes, its fragment-file summits, and with `--call-summits` its subpeaks with one error corrected. The default of 1.2.0 to 1.2.6. Naming both modes in one command is refused |
+| `--call-summits` | off | the smoothed-signal subpeak algorithm of the version chosen: MACS2 and MACS3 through 3.0.4 by default, MACS3 3.1.0 with one error corrected with `--macs3`; emits `1a`, `1b`, … names |
+| `--macs3-legacy-summits` | off | with `--call-summits`: the subpeaks of MACS3 3.0.5 to 3.1.0 without that correction. They lose summits whose smoothed slope is exactly 0, and which ones depends on the processor ([methodology](methodology.md), section 8.1). Implies `--macs3`; refused with `--macs2` |
 | `--min-length N`, `--max-gap N` | see below | minimum peak length and largest gap to join, by MACS's names; 0 leaves the default. The same settings as `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap`, for every input format. Single-end defaults: `--extsize` and the tag length |
 
 ## Output
@@ -142,12 +146,12 @@ must be inflated serially, so re-compress it with `bgzip` to use several threads
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--macs3-frag-summit-parity` | off | Fragment files without a control: summits as MACS3 3.0.4 and earlier place them, instead of 3.0.5 and later. No effect on other input, where RapidMACS says so: MACS3 3.0.3 and 3.1.0 agree on BAMPE, BEDPE and single-end summits, and fragment files with a control always follow 3.1.0, as does `--call-summits`. Intervals and bedGraphs are unaffected; signal and scores are those of the summit. On by default through 1.1.4; `--no-macs3-frag-summit-parity` is still accepted. |
+| `--macs3-frag-summit-parity` | on; off with `--macs3` | Fragment files without a control: summits as MACS3 3.0.4 and earlier place them, instead of 3.0.5 and later. `--no-macs3-frag-summit-parity` selects the later rule. No effect on other input, where RapidMACS says so: MACS3 3.0.3 and 3.1.0 agree on BAMPE, BEDPE and single-end summits, fragment files with a control always follow 3.1.0, and with `--call-summits` the mode alone decides. Intervals and bedGraphs are unaffected; signal and scores are those of the summit. On by default through 1.1.4 and from 1.3.0, off in 1.2.0 to 1.2.6. |
 | `--frag-pileup-macs3-uint8-counts` | — | Coerce fragment weights through uint8 as MACS3's PETrackII does. Recommended when comparing against `macs3 pileup`. |
 | `--frag-pileup-max-count N` | 0 | Cap the count column like MACS3 `--max-count` for FRAG pileups, background totals, and summit endpoints, including the MACS3 peak pipeline and diagnostic bedGraphs. |
 
-Use `--macs3-frag-summit-parity` to reproduce the published paper's fragment-file
-summits, which are those of MACS3 3.0.3.
+The published paper's fragment-file summits are those of MACS3 3.0.3, which the
+default mode writes.
 
 ## Single-end input
 
