@@ -291,7 +291,7 @@ A public dataset, the exact command to run it on, and the output you should
 get. This is the quickest end-to-end check that a build works.
 
 **Test data.** The 10x Genomics Cell Ranger ARC PBMC 3k ATAC fragments,
-53,015,732 rows, 537,308,082 bytes,
+53,014,107 fragment rows, 537,308,082 bytes,
 SHA-256 `0189df1de4894f10f48ffb905da4966cefc2466dc5fdd76ee2905244dd5a8dd7`:
 
 ```sh

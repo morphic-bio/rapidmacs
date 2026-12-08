@@ -146,7 +146,7 @@ done
 
 # ------------------------------------------------------------------ report ---
 echo
-echo "10x PBMC 3k ATAC fragments (53,015,732 rows; 69,137,946 fragments)"
+echo "10x PBMC 3k ATAC fragments (53,014,107 rows; 69,137,946 fragments)"
 echo
 ref_pairs="MACS3:1=${REF_MACS3}"
 for threads in ${THREADS}; do
