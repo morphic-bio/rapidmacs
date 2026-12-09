@@ -29,10 +29,11 @@ a tolerance. Anything computed from a RapidMACS peak or summit file returns
 exactly what it would have returned from the MACS file, because it is handed
 the same file.
 
-Where no option gives MACS3's file, the cause is an error in MACS3. On fragment
-files with more than about 8.4 million fragments within 10 kb of one position,
-MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of that
-chromosome, and RapidMACS does not. The
+Where no option gives MACS3's file, the cause is an apparent error in MACS3,
+except for BEDPE files with six mate columns. On fragment files with more than
+about 8.4 million fragments within 10 kb of one position, MACS3 v3.0.3 and
+v3.1.0 lose the local background for the rest of that chromosome, and RapidMACS
+does not. The
 [v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md) describe it, and it is
 reported to the MACS3 project as
 [issue 834](https://github.com/macs3-project/MACS/issues/834). With
@@ -201,7 +202,7 @@ reports its mode and its effective genome size on stderr.
 | BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
-| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one error corrected |
+| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one apparent error corrected |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 
@@ -243,18 +244,19 @@ mode that writes those files writes the errors too. MACS2 and MACS3 through
 v3.0.4 have five errors in the code that finds the subpeaks of `--call-summits`,
 which MACS3 corrected in v3.0.5 ([methodology](docs/methodology.md), section
 8.1). The default mode reproduces them; `--macs3` writes the corrected subpeaks.
-The errors of MACS3 in the list below are not reproduced in either mode.
+The apparent errors of MACS3 in the list below are not reproduced in either
+mode.
 
 **Where no option gives MACS's file.**
 
 - Fragment files with more than about 8.4 million fragments within 10 kb of one
   position. MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of
-  the chromosome, an error
+  the chromosome, an apparent error
   ([issue 834](https://github.com/macs3-project/MACS/issues/834)); RapidMACS
   keeps it.
 - `--nolambda` with `-q`, when no q-score falls to 0. MACS3 sets the q-score of
-  the lowest p-score to 0, an error; MACS2 does not, and RapidMACS writes
-  MACS2's file in both modes.
+  the lowest p-score to 0, an apparent error; MACS2 does not, and RapidMACS
+  writes MACS2's file in both modes.
 - Fragment files with fragments within a background window of the start of a
   chromosome. MACS3 does not clip the windows there and can write a negative
   start or `nan`; RapidMACS clips them at 0.
@@ -515,8 +517,8 @@ v3.0.4 also write on these commands given the same genome size. With `--macs3-le
 those of MACS3 v3.1.0 for ArchR (12,900 rows) and pycisTopic (9,164 rows),
 whose commands use `--call-summits`; the Signac command does not, and every
 version writes the same files for it. With `--macs3` alone, `--call-summits`
-corrects an error of v3.0.5 and later, which lose some summits: 178 and 205 of
-those rows move. MACS2 and MACS3 through v3.0.4 have five errors in their
+corrects an apparent error of v3.0.5 and later, which lose some summits: 178 and
+205 of those rows move. MACS2 and MACS3 through v3.0.4 have five errors in their
 subpeak code, corrected in v3.0.5; see
 [methodology](docs/methodology.md), section 8.1, for what "byte for byte" can
 mean for that option.

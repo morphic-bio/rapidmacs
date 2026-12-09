@@ -30,8 +30,9 @@ A command with no mode flag writes different files in v1.3.0 in three cases:
   MACS3's (2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017). A size given
   as a number is used as given in both modes.
 - **`--call-summits`.** The subpeaks are those of MACS2 and MACS3 v3.0.3, where
-  they were those of MACS3 v3.1.0 with one error corrected. The subpeak code of
-  MACS2 and MACS3 through v3.0.4 has five errors that MACS3 corrected in v3.0.5
+  they were those of MACS3 v3.1.0 with one apparent error corrected. The subpeak
+  code of MACS2 and MACS3 through v3.0.4 has five errors that MACS3 corrected in
+  v3.0.5
   ([methodology](methodology.md), section 8.1). Byte identity with those
   versions includes them, so the default reproduces them; `--macs3` writes the
   corrected subpeaks.

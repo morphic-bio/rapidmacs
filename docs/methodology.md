@@ -353,7 +353,7 @@ in that code:
 5. a maximum in a gap below the cutoff was given to the first piece of the peak.
 
 By default RapidMACS follows MACS2 2.2.9.1 and MACS3 through 3.0.4 (`--macs2`). With
-`--macs3` it follows 3.1.0 with one error corrected (below), and with
+`--macs3` it follows 3.1.0 with one apparent error corrected (below), and with
 `--macs3-legacy-summits` 3.1.0 itself. For fragment files without a control the mode also
 selects the summit rule, which MACS3 applies when no maximum survives. A fragment file
 with a control follows 3.1.0 in both modes.
