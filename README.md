@@ -164,6 +164,12 @@ including calls where the treatment supplies its own background. Use
 `-n NAME --outdir DIR` to put the default peak files and both tracks in DIR.
 Explicit peak paths determine the directory and stem. [CLI reference](docs/cli.md#output)
 
+Add `--SPMR` to `-B` to write both tracks as signal per million reads, as MACS
+does: each value is divided by the depth of the library that both tracks were
+scaled to, in millions of fragments or tags. The peak and summit files do not
+change. MACS2 and MACS3 write values here that differ in the last digit, and
+each mode writes those of its MACS ([Byte identity](#byte-identity)).
+
 `-B` has a cost: one thread formats and writes the tracks. On the CUT&RUN,
 ChIP-seq (with and without control), ATAC-seq and LNCaP sets
 [below](#bedpe-benchmark-against-macs3-310), where the tracks come to 0.7–15.5 GB
@@ -208,12 +214,14 @@ reports its mode and its effective genome size on stderr.
 | Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one apparent error corrected |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
+| The values of `-B --SPMR` tracks | MACS2 2.2.9.1; on fragment files MACS3's | MACS3 v3.0.3 and v3.1.0, which write the same values |
 
-**What the mode changes.** Three things: the subpeaks of `--call-summits`, the
-sizes behind the names of `-g`, and where the summit of a peak is placed on a
-fragment file without a control. Without `--call-summits` and with the genome
-size given as a number, both modes write the same files from BAMPE, BEDPE and
-single-end input.
+**What the mode changes.** Four things: the subpeaks of `--call-summits`, the
+sizes behind the names of `-g`, where the summit of a peak is placed on a
+fragment file without a control, and the last digit of the values in `--SPMR`
+tracks. Without `--call-summits` and with the genome size given as a number,
+both modes write the same peak and summit files from BAMPE, BEDPE and
+single-end input, and the same `-B` tracks unless `--SPMR` is given.
 
 **Genome size.** MACS2 and MACS3 v3.0.3 read the names differently: `hs` is
 2.7e9 in MACS2 and 2,913,022,398 in MACS3. Given the same number they write the
@@ -231,6 +239,21 @@ default RapidMACS takes it from all the files: its output is then the same in
 any order and equals MACS's for the merged file. `--reproducible-multifile`
 takes it from the last file and reproduces MACS's output for the same files in
 the same order. Both hold in both modes.
+
+**`--SPMR`.** MACS2 and MACS3 share the code that writes these tracks, but
+MACS2 is compiled with `-ffast-math` and MACS3 is not. The MACS2 build tested
+(2.2.9.1 installed with pip, GCC 11.4, x86-64) divides the first value of each
+chromosome by the depth and multiplies every later value by the
+single-precision reciprocal of the depth; MACS3 divides every value. The
+results differ in the last digit of some lines. On 37 calls, 48 of the 74
+tracks of MACS2 differed from those of MACS3 v3.0.3: 45 in 2 to 55,966 of their
+lines, and 3 in their number of lines, because MACS joins neighbouring lines
+whose values are within 1e-5. The default mode writes MACS2's tracks and `--macs3`
+writes MACS3's; on fragment files, which MACS2 does not read, both write
+MACS3's. What `-ffast-math` does is the compiler's choice, so another build of
+MACS2 may write other last digits. To compare tracks with MACS3 v3.0.3, use
+`--macs3`: without `--call-summits` and with the genome size given as a number,
+its peak and summit files are those of the default mode.
 
 **`--call-summits`.** MACS places subpeaks by the sign of a smoothed slope, and
 its smoothing coefficients carry rounding errors that depend on the processor,

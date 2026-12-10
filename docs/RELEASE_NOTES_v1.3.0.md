@@ -64,6 +64,27 @@ Each run reports its mode and its effective genome size on stderr.
   unchanged: the mean over all the files, which gives MACS's output for the
   merged file in any order. `--bam-treatment-mean macs3-last` is the older
   spelling and still works.
+- `--SPMR`, new: with `-B`, both tracks give signal per million reads, as in
+  MACS. Earlier releases refused the option.
+
+## Signal per million reads
+
+With `-B --SPMR` each value of both tracks is divided by the depth of the
+library that the tracks were scaled to, in millions of fragments or tags. Peak
+and summit files do not change. MACS2 and MACS3 share this code but do not
+write the same values: MACS2 is compiled with `-ffast-math`, and the build
+tested (2.2.9.1 from pip, GCC 11.4, x86-64) multiplies by the single-precision
+reciprocal of the depth where MACS3 divides. The values differ in the last
+digit of some lines. The default mode writes MACS2's tracks and `--macs3`
+writes MACS3's, which are the same in v3.0.3 and v3.1.0; on fragment files both
+modes write MACS3's. The README's section
+[Byte identity](../README.md#byte-identity) has the details.
+
+## A control with no chromosome of the treatment
+
+With `--nolambda`, a control that shares no chromosome with the treatment made
+earlier releases write empty peak files and report success. The call is now
+refused, as it already was without `--nolambda`, and as MACS refuses it.
 
 ## Unsorted single-end BAM
 
@@ -77,8 +98,11 @@ and is still refused, as is unsorted single-end BED with a control.
 
 ## Library
 
-The API and its defaults do not change. The library has no modes; a caller sets
-the fields that the command line sets for each mode ([docs/api.md](api.md)).
+The API's defaults do not change. The library has no modes; a caller sets the
+fields that the command line sets for each mode ([docs/api.md](api.md)).
+`Macs3FragPeakPipelineParams` and `Macs3BedCallPeakParams` gain two fields for
+`--SPMR`, both false by default: `bedgraph_spmr`, and `bedgraph_spmr_macs2` for
+MACS2's values.
 
 ## Checked
 
@@ -86,8 +110,12 @@ the fields that the command line sets for each mode ([docs/api.md](api.md)).
   benchmark, 56 runs on its 28 configurations, was repeated with this release
   under the new flag names. All 56 wrote the narrowPeak and summit files of
   v1.2.6, byte for byte.
-- `make test`, with new cases for fragment files in each mode and for unsorted
-  single-end BAM.
+- `make test`, with new cases for fragment files in each mode, for unsorted
+  single-end BAM and for `--SPMR`.
+- `-B --SPMR`: both tracks, byte for byte, against MACS2 2.2.9.1 in the default
+  mode and against MACS3 v3.1.0 with `--macs3`, on 45 calls of the five input
+  formats with and without a control and on 333 small random libraries. On
+  fragment files the default mode was compared with MACS3.
 - The README's test command, from a clean clone at the tag, in each mode.
 
 ## Published figures

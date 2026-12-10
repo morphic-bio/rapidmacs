@@ -858,11 +858,20 @@ bool IsFile(const std::string& path, const BamInputFile& in) {
 }
 
 // Chromosome i is pieces[first_piece[i]] up to pieces[first_piece[i + 1]], in order.
+// Each level is scaled by `denominator` as a float before it is compared with
+// the line being written, as MACS does for --SPMR; 1 leaves the level as it is.
+// MACS3 divides. MACS2 2.2.9.1 is compiled with -ffast-math, and its build
+// divides a chromosome's first level and multiplies every later one by the
+// reciprocal (found by comparing its tracks, 2026-12-10); `as_macs2` does that.
+// The two results of one level can differ by more than the 1e-5 that joins
+// lines, so MACS2 can end a chromosome's first line at its second row although
+// neither level changes there. The pair track has that row: it holds a row for
+// every run end of every curve, as MACS's position array does.
 bool WritePairBedGraphs(const std::vector<std::string>& names,
                         const std::vector<bam_pairs::Chromosome>& pieces,
                         const std::vector<size_t>& first_piece,
-                        const std::string& prefix, StagedFiles* staged, int64_t* rows,
-                        int64_t* bytes, std::string* error) {
+                        const std::string& prefix, float denominator, bool as_macs2,
+                        StagedFiles* staged, int64_t* rows, int64_t* bytes, std::string* error) {
   error->clear();
   const std::array<std::string, 2> paths = {
       prefix + "_treat_pileup.bdg", prefix + "_control_lambda.bdg"};
@@ -872,20 +881,26 @@ bool WritePairBedGraphs(const std::vector<std::string>& names,
     *error = "Cannot open bedGraph: " + paths[treat ? 1 : 0];
     return false;
   }
+  const float reciprocal = 1.f / denominator;
+  const auto scaled = [&](uint32_t bits, int32_t lo) {
+    return as_macs2 && lo ? AsFloat(bits) * reciprocal : AsFloat(bits) / denominator;
+  };
   for (size_t i = 0; i < names.size(); ++i) {
     const char* name = names[i].c_str();
     BedGraphRun t, c;
     int32_t end = 0;
+    size_t row = 0;
     // A piece's first row is a change even when its pair continues the
     // previous piece's; the level comparison then extends the current line.
     for (size_t k = first_piece[i]; k < first_piece[i + 1]; ++k) {
       const auto& chrom = pieces[k];
       chrom.ForEach([&](int32_t lo, int32_t hi, uint32_t id, bool changed, bool) {
         end = hi;
-        if (!changed || !error->empty()) return;
+        const bool second = as_macs2 && row++ == 1;
+        if ((!changed && !second) || !error->empty()) return;
         const uint64_t pair = chrom.keys[id];
-        if (!t.Append(treat, name, lo, AsFloat(pair >> 32))) *error = "Cannot write " + paths[0];
-        if (!c.Append(control, name, lo, AsFloat(uint32_t(pair)))) *error = "Cannot write " + paths[1];
+        if (!t.Append(treat, name, lo, scaled(pair >> 32, lo))) *error = "Cannot write " + paths[0];
+        if (!c.Append(control, name, lo, scaled(uint32_t(pair), lo))) *error = "Cannot write " + paths[1];
       });
       if (!error->empty()) return false;
     }
@@ -968,7 +983,9 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
     treatment_runs.push_back(&entry.second);
     control_runs.push_back(cr);
   }
-  if (names.empty() && !pr.no_lambda) {
+  // With --nolambda too: a control that shares no chromosome with the treatment
+  // leaves nothing to score, and MACS refuses the call.
+  if (names.empty()) {
     *error = "no shared scoreable chromosomes";
     return false;
   }
@@ -1002,7 +1019,16 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
   if (!pr.bedgraph_prefix.empty()) {
     auto start = StageProfileCollector::Now();
     int64_t rows = 0, bytes = 0;
-    if (!WritePairBedGraphs(names, chroms, first_piece, pr.bedgraph_prefix, &staged, &rows,
+    // MACS 2.2.9.1 to 3.1.0, CallPeakUnit.__write_bedGraph_for_a_chromosome (read
+    // 2026-12-10): with --SPMR the denominator is the total of the library both
+    // tracks were scaled to, in millions, held as a float. That is the control
+    // when the treatment's scale is not 1.
+    float denominator = 1.f;
+    if (pr.bedgraph_spmr)
+      denominator = float(double(control && scoring.scale[0] != 1.f
+                                     ? control->stats.fragments_retained : count) / 1e6);
+    if (!WritePairBedGraphs(names, chroms, first_piece, pr.bedgraph_prefix, denominator,
+                            pr.bedgraph_spmr && pr.bedgraph_spmr_macs2, &staged, &rows,
                             &bytes, error)) return false;
     if (profile)
       profile->Record("write_bedgraphs", start, StageProfileCollector::Now(), n, rows, bytes,

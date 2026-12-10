@@ -83,6 +83,7 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | Flag | Meaning |
 |---|---|
 | `-B`, `--bdg` | Write the scaled treatment and control lambda as `NAME_treat_pileup.bdg` and `NAME_control_lambda.bdg`. |
+| `--SPMR` | With `-B`: both tracks as signal per million reads. Each value is divided by the depth that both tracks were scaled to, in millions of fragments or tags. The default mode writes MACS2's values and `--macs3` writes MACS3's, which differ in the last digit ([Byte identity](../README.md#byte-identity)). Peak and summit files do not change. Without `-B` it has no effect, as in MACS, and the run says so. |
 | `--out-prefix PATH` | Writes `<PATH>.narrowPeak` and companions. The BAMPE/BEDPE surface. |
 | `--macs3-frag-narrowpeak PATH` | narrowPeak output on the FRAG path. |
 | `--macs3-frag-summits PATH` | Summits BED5 on the FRAG path, one row per summit. |

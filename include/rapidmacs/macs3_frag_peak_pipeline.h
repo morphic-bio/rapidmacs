@@ -90,6 +90,15 @@ struct Macs3FragPeakPipelineParams {
   int32_t single_end_extsize = 0;
   // Optional path prefix for the shared scorer's treatment and control bedGraphs.
   std::string bedgraph_prefix;
+  // MACS's --SPMR: both bedGraphs give signal per million reads. Each level is
+  // divided by the depth the two tracks were scaled to, in millions of
+  // fragments or tags. Peaks and summits do not change.
+  bool bedgraph_spmr = false;
+  // With bedgraph_spmr: the values of MACS2 2.2.9.1, which is compiled with
+  // -ffast-math. It divides the first value of a chromosome and multiplies the
+  // later ones by the single-precision reciprocal of the depth, where MACS3
+  // divides them all. The two differ in the last digit of some values.
+  bool bedgraph_spmr_macs2 = false;
   // Called after the peak files are written and before the bedGraphs replace
   // earlier ones; false (with a message) fails the call and leaves them alone.
   std::function<bool(std::string* error)> before_bedgraphs;

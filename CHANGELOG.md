@@ -29,6 +29,12 @@ README's section on byte identity.
 - A single-end BAM file that is not coordinate-sorted is no longer refused. It is read
   a second time and its tags are sorted in memory, with a message on stderr; the output
   is that of the sorted file. Unsorted standard input is still refused.
+- `--SPMR`, new: with `-B`, both tracks give signal per million reads, as in MACS. The
+  default mode writes the values of MACS2 2.2.9.1 and `--macs3` those of MACS3. The two
+  differ in the last digit of some lines, because MACS2 is compiled with `-ffast-math`.
+  Peak and summit files do not change.
+- A control that shares no chromosome with the treatment is now refused with
+  `--nolambda` too. Through 1.2.6 such a call wrote empty files and reported success.
 
 ## 1.2.6 (2026-12-05)
 

@@ -56,6 +56,8 @@ void Usage() {
          "  --name|-n NAME Peaks are named \"<NAME>_peak_<i>\". "
          "Callpeak output defaults to \"NA\", matching MACS3.\n"
          "  -B, --bdg  Write NAME_treat_pileup.bdg and NAME_control_lambda.bdg beside the peaks.\n"
+         "  --SPMR     With -B, write both tracks as signal per million reads: the values of\n"
+         "             MACS2 by default and of MACS3 with --macs3 (they differ in the last digit).\n"
          "  --input-fragments PATH  Project fragments to Signac/MACS BED input\n"
          "  --cells PATH   Optional barcode allow-list for --input-fragments\n"
          "  --barcode-group-tsv PATH  Optional barcode/group table for per-group BED projection\n"
@@ -504,6 +506,7 @@ int main(int argc, char** argv) {
   bool macs_bed_slocal_explicit = false;
   bool macs_bed_load_sort = false;
   bool bedgraph = false;
+  bool bedgraph_spmr = false;
   bool gsize_explicit = false;
   bool macs_bed_broad = false;
   double macs_bed_broad_cutoff = 0.1;
@@ -621,6 +624,8 @@ int main(int argc, char** argv) {
       (is_control ? control : input) = files.front();
     } else if (a == "-B" || a == "--bdg") {
       bedgraph = true;
+    } else if (a == "--SPMR") {
+      bedgraph_spmr = true;
     } else if (a == "--reproducible-multifile") {
       bam_mean_mode = "macs3-last";
     } else if (a == "--bam-treatment-mean") {
@@ -1186,6 +1191,8 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+  // MACS accepts --SPMR without -B and writes no track.
+  if (bedgraph_spmr && !bedgraph) std::cerr << "[RapidMACS] --SPMR has no effect without -B\n";
   if (bedgraph) {
     const std::pair<bool, const char*> conflicts[] = {
         {!macs_profile.empty(), "--macs-profile"}, {!input_fragments.empty(), "--input-fragments"},
@@ -1385,6 +1392,9 @@ int main(int argc, char** argv) {
   // usable there, so there are no legacy subpeaks to reproduce.
   const bool legacy_subpeaks =
       macs2 && (macs_bed_surface || input_format != "FRAG" || control.empty());
+  // --SPMR: MACS2 multiplies by the reciprocal of the depth where MACS3 divides.
+  // Fragment files, which MACS2 does not read, follow MACS3.
+  const bool spmr_macs2 = macs2 && (macs_bed_surface || input_format != "FRAG");
   std::cerr << "[RapidMACS] output as "
             << (!macs2 ? "MACS3 3.1.0 (--macs3)"
                 : macs_bed_surface || input_format != "FRAG"
@@ -1670,6 +1680,8 @@ int main(int argc, char** argv) {
             ? PathJoin(outdir, SanitizeForPath(default_name) +
                                   "_chromap_macs_bed_summary.tsv")
             : macs_bed_summary;
+    bp.bedgraph_spmr = bedgraph_spmr;
+    bp.bedgraph_spmr_macs2 = spmr_macs2;
     if (bedgraph) {
       bp.bedgraph_prefix = PeakFileStem(np, out_prefix);
       if (!BedGraphPathsAreDistinct({bed_input, input, control},
@@ -2001,6 +2013,8 @@ int main(int argc, char** argv) {
     pr.stream_score_mode = stream_score_mode;
     pr.name_prefix = name_prefix.empty() ? "NA" : name_prefix;
     if (bedgraph) pr.bedgraph_prefix = paired_bdg_prefix;
+    pr.bedgraph_spmr = bedgraph_spmr;
+    pr.bedgraph_spmr_macs2 = spmr_macs2;
     chromap::peaks::Macs3FragPeakPipelinePaths io;
     io.treat_bdg = frag_span_pileup_bdg;
     io.lambda_bdg = frag_lambda_bdg;
@@ -2353,6 +2367,8 @@ int main(int argc, char** argv) {
     pr.stream_score_mode = stream_score_mode;
     pr.name_prefix = name_prefix.empty() ? "NA" : name_prefix;
     if (bedgraph) pr.bedgraph_prefix = paired_bdg_prefix;
+    pr.bedgraph_spmr = bedgraph_spmr;
+    pr.bedgraph_spmr_macs2 = spmr_macs2;
     chromap::peaks::Macs3FragPeakPipelinePaths io;
     io.treat_bdg = frag_span_pileup_bdg;
     io.lambda_bdg = frag_lambda_bdg;

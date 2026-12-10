@@ -164,6 +164,25 @@ macs3 callpeak -f FRAG -t summit_plateau_boundary.fragments.tsv -g 1185001 \
 `tests/unit/test_summit_plateau_boundary.cc` compares the library's output
 under the 3.0.5+ summit rule with those files.
 
+## First lines of `--SPMR` tracks: `spmr_first_line_*`
+
+Four made-up libraries, not real data: `spmr_first_line_pe_t.bedpe` and
+`spmr_first_line_pe_c.bedpe` (321 and 303 fragments), and
+`spmr_first_line_se_t.bed` and `spmr_first_line_se_c.bed` (208 and 216
+single-end tags). They were drawn at random on 2026-12-10 with fragments that
+start at coordinate 0, so that the first value of a chromosome is not zero.
+MACS2 2.2.9.1 divides that value by the depth and multiplies the later ones by
+a reciprocal, and so ends the first line at the chromosome's second row, where
+MACS3 v3.1.0 writes one line. `tests/check_stream_bedgraphs.py` compares both
+tracks of each mode with the checksums of those two programs:
+
+```bash
+macs2 callpeak -f BEDPE -t spmr_first_line_pe_t.bedpe -c spmr_first_line_pe_c.bedpe \
+  -n x -q 0.05 -g 1000000 --scale-to large --keep-dup all -B --SPMR
+macs2 callpeak -f BED -t spmr_first_line_se_t.bed -c spmr_first_line_se_c.bed \
+  -n x -q 0.05 -g 1000000 --nomodel --extsize 150 -B --SPMR
+```
+
 ## BEDPE and fragment files
 
 `pe_fragments_t.chr21_20m_24m.bedpe.gz` and `pe_fragments_c.chr21_20m_24m.bedpe.gz`

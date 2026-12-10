@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Compare complete -B tracks to frozen MACS3 3.1.0 checksums, or to a live MACS3."""
+"""Compare complete -B tracks to frozen MACS3 3.1.0 checksums, or to a live MACS3.
+
+With --SPMR the tracks are also compared to frozen MACS2 2.2.9.1 checksums, or
+to a live MACS2 (--macs2), whose values differ from MACS3's in the last digit.
+"""
 import argparse
 import gzip
 import hashlib
@@ -103,6 +107,23 @@ def option_checks(work, cli):
     result = subprocess.run([cli, "-f", "FRAG", "-t", str(frag), "--out-prefix", "legacy", "-B"],
                             cwd=out, capture_output=True, text=True)
     assert result.returncode and "--out-prefix" in result.stderr and "-B/--bdg" in result.stderr
+    # MACS accepts --SPMR without -B and writes no track; so does RapidMACS, and says so.
+    dest = out / "spmr_alone"
+    dest.mkdir(exist_ok=True)
+    result = subprocess.run([cli, "-f", "BEDPE", "-t", str(pe), "--SPMR", "--out-prefix", "alone"],
+                            cwd=dest, capture_output=True, text=True)
+    assert not result.returncode and "--SPMR has no effect without -B" in result.stderr, result.stderr
+    assert (dest / "alone.narrowPeak").stat().st_size > 0 and not list(dest.glob("*.bdg"))
+    # A control that shares no chromosome with the treatment is refused, with --nolambda too.
+    dest = out / "no_shared_chromosome"
+    dest.mkdir(exist_ok=True)
+    (dest / "t").write_text("".join(f"chr1\t{100 + i}\t{300 + i}\n" for i in range(50)))
+    (dest / "c").write_text("".join(f"chr2\t{100 + i}\t{300 + i}\n" for i in range(50)))
+    for flags in ([], ["--nolambda"]):
+        result = subprocess.run([cli, "-f", "BEDPE", "-t", "t", "-c", "c", "-n", "x", "-B", *flags],
+                                cwd=dest, capture_output=True, text=True)
+        assert result.returncode and "no shared scoreable chromosomes" in result.stderr, (flags, result.stderr)
+        assert not list(dest.glob("x_*")), flags
     print("PASS option conflicts, unsorted text, filenames and --outdir", flush=True)
 
 
@@ -389,11 +410,104 @@ def check_unsorted_bampe(work, cli):
         subprocess.run(["samtools", "view", "-b", "-o", dest / "input.bam", "-"],
                        input=sam, text=True, check=True)
         run([cli, "-f", "BAMPE", "-t", "input.bam", "-n", "x", "-B"], dest)
+        # The fallback writes the same --SPMR tracks too, in each mode.
+        for mode, flags in (("spmr", ["--SPMR"]), ("spmr_macs3", ["--SPMR", "--macs3"])):
+            run([cli, "-f", "BAMPE", "-t", "../input.bam", "-n", "x", "-B", *flags], dest / mode)
         if unsorted:
             assert "falling back to collect and sort" in (dest / "run.log").read_text()
             for track in TRACKS:
                 subprocess.run(["cmp", dest / track, work / "sorted_bampe" / track], check=True)
-    print("PASS unsorted BAMPE fallback and both complete tracks", flush=True)
+                for mode in ("spmr", "spmr_macs3"):
+                    subprocess.run(["cmp", dest / mode / track, work / "sorted_bampe" / mode / track], check=True)
+                    assert digest(dest / mode / track) != digest(dest / track), (mode, track)
+    print("PASS unsorted BAMPE fallback and both complete tracks, with --SPMR too", flush=True)
+
+
+def reference_inputs(work):
+    """Copies inside the working directory, the only one a MACS2 container sees."""
+    data = work / "inputs"
+    data.mkdir(exist_ok=True)
+
+    def local(path):
+        path = Path(path)
+        if not (data / path.name).exists():
+            shutil.copy(path, data / path.name)
+        return data / path.name
+    return local
+
+
+def check_spmr(work, options, checks, golden):
+    """-B --SPMR: MACS2's values by default, MACS3's with --macs3; peaks unchanged."""
+    local = reference_inputs(work)
+    last = options.threads[-1]
+
+    def reference(tool, args, dest):
+        # MACS2 runs in the working directory with --outdir, so that a container sees the inputs.
+        dest.mkdir(parents=True, exist_ok=True)
+        command = [tool, "callpeak", *args, "-B", "--SPMR", "--outdir", str(dest)]
+        with (dest / "run.log").open("wb") as log:
+            subprocess.run(command, cwd=work, stdout=log, stderr=log, check=True)
+
+    def compare(name, out, tool, args):
+        """RapidMACS's two tracks in `out` against the frozen sums, and a live reference if given."""
+        if tool:
+            reference(tool, args, out / "reference")
+        for track in TRACKS:
+            if tool:
+                subprocess.run(["cmp", out / track, out / "reference" / track], check=True)
+                golden.append(f"{digest(out / 'reference' / track)}  {name}/{track}")
+            if not options.print_spmr_golden:
+                assert digest(out / track) == checks[f"{name}/{track}"], (name, track)
+
+    for fmt, (treatment, control) in inputs(work).items():
+        treatment, control = local(treatment), local(control)
+        for controlled in (False, True):
+            case = fmt + ("_tc" if controlled else "_t")
+            args = arguments(fmt, treatment, control, controlled)
+            tracks = {}
+            for mode, flags in (("macs3", ["--macs3"]), ("macs2", [])):
+                for n in (1, last):
+                    out = work / f"spmr_{mode}_{case}_{n}"
+                    run([options.rapidmacs, *args, *flags, "-B", "--SPMR", "--peak-caller-threads", str(n)], out)
+                    tracks[(mode, n)] = [digest(out / track) for track in TRACKS]
+                assert tracks[(mode, 1)] == tracks[(mode, last)], (case, mode, "threads")
+                # The frozen sums are MACS3 3.1.0's for --macs3 and MACS2 2.2.9.1's for the
+                # default mode. MACS2 does not read fragment files: there both modes divide.
+                if mode == "macs3":
+                    compare(f"spmr_macs3/{case}", out, options.macs3, args)
+                elif fmt != "FRAG":
+                    compare(f"spmr_macs2/{case}", out, options.macs2, args)
+                else:
+                    assert tracks[("macs2", 1)] == tracks[("macs3", 1)], (case, "fragment file modes")
+            # --SPMR changes the tracks and nothing else.
+            spmr, plain = work / f"spmr_macs3_{case}_{last}", work / f"{case}_{last}"
+            for name in ("x_peaks.narrowPeak", "x_summits.bed"):
+                subprocess.run(["cmp", spmr / name, plain / name], check=True)
+            for track in TRACKS:
+                assert digest(spmr / track) != digest(plain / track), (case, track)
+            if fmt != "FRAG":
+                assert tracks[("macs2", 1)] != tracks[("macs3", 1)], (case, "MACS2's values are MACS3's")
+            # Compaction in pieces writes the same tracks: the rows MACS2's first line depends on are kept.
+            out = work / f"spmr_macs2_{case}_pieces"
+            run([options.rapidmacs, *args, "-B", "--SPMR", "--peak-caller-threads", str(last)], out,
+                {"RAPIDMACS_COMPACT_PIECE_BP": "1000000"})
+            assert [digest(out / track) for track in TRACKS] == tracks[("macs2", last)], (case, "pieces")
+            print(f"PASS --SPMR {case}", flush=True)
+    # Small libraries whose first level on a chromosome is not zero. MACS2 divides that level and
+    # multiplies the later ones by a reciprocal, and so ends the first line at the second row.
+    for label, fmt, extra in (("pe", "BEDPE", ["-g", "1000000", "--scale-to", "large", "--keep-dup", "all"]),
+                              ("se", "BED", ["-g", "1000000", "--nomodel", "--extsize", "150"])):
+        suffix = "bedpe" if fmt == "BEDPE" else "bed"
+        treatment, control = (local(FIX / f"spmr_first_line_{label}_{role}.{suffix}") for role in "tc")
+        args = ["-f", fmt, "-t", str(treatment), "-c", str(control), "-n", "x", "-q", "0.05", *extra]
+        sums = {}
+        for mode, flags, tool in (("macs2", [], options.macs2), ("macs3", ["--macs3"], options.macs3)):
+            out = work / f"spmr_first_line_{label}_{mode}"
+            run([options.rapidmacs, *args, *flags, "-B", "--SPMR"], out)
+            compare(f"spmr_first_line_{label}/{mode}", out, tool, args)
+            sums[mode] = [(out / track).read_bytes() for track in TRACKS]
+        assert sums["macs2"][0].count(b"\n") > sums["macs3"][0].count(b"\n"), (label, "no extra first line")
+    print("PASS --SPMR first lines of a chromosome as MACS2 writes them", flush=True)
 
 
 def matrix(work, options):
@@ -431,17 +545,28 @@ def matrix(work, options):
             for name in ("x_peaks.narrowPeak", "x_summits.bed"):
                 subprocess.run(["cmp", out / name, whole / name], check=True)
             print(f"PASS {case} compaction in pieces", flush=True)
+    golden = []
+    check_spmr(work, options, checks, golden)
+    if options.print_spmr_golden:
+        print("\n".join(golden))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rapidmacs", default=os.environ.get("RAPIDMACS", str(ROOT / "bin/rapidmacs")))
     parser.add_argument("--macs3", help="also compare both whole files to a MACS3 3.1.0 executable")
+    parser.add_argument("--macs2", help="also compare the default mode's --SPMR tracks to a MACS2 2.2.9.1 executable")
+    parser.add_argument("--print-spmr-golden", action="store_true",
+                        help="print the --SPMR checksums of the two live references (needs --macs2 and --macs3)")
     parser.add_argument("--threads", nargs="+", type=int, default=[1, 8, 24])
     parser.add_argument("--workdir", type=Path, help="keep logs and tracks in this directory")
     options = parser.parse_args()
     if options.macs3 and subprocess.check_output([options.macs3, "--version"]).strip() != b"macs3 3.1.0":
         parser.error("--macs3 must be version 3.1.0")
+    if options.macs2 and subprocess.check_output([options.macs2, "--version"]).strip() != b"macs2 2.2.9.1":
+        parser.error("--macs2 must be version 2.2.9.1")
+    if options.print_spmr_golden and not (options.macs2 and options.macs3):
+        parser.error("--print-spmr-golden needs --macs2 and --macs3")
     if options.workdir:
         options.workdir.mkdir(parents=True, exist_ok=True)
         matrix(options.workdir.resolve(), options)

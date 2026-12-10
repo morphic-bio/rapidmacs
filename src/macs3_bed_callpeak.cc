@@ -990,6 +990,8 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
   pr.name_prefix = params.name_prefix;
   pr.single_end_extsize = params.extsize;
   pr.bedgraph_prefix = params.bedgraph_prefix;
+  pr.bedgraph_spmr = params.bedgraph_spmr;
+  pr.bedgraph_spmr_macs2 = params.bedgraph_spmr_macs2;
   auto set_stats = [&](Macs3BedCallPeakStats* to) {
     to->total_tags = treat.tags;
     to->tags_after_filtering = treat.total;

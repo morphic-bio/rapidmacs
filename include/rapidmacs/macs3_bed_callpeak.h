@@ -46,6 +46,9 @@ struct Macs3BedCallPeakParams {
   std::string ppois_bdg;
   // Optional path prefix for the shared scorer's treatment and control bedGraphs.
   std::string bedgraph_prefix;
+  // As Macs3FragPeakPipelineParams::bedgraph_spmr and bedgraph_spmr_macs2.
+  bool bedgraph_spmr = false;
+  bool bedgraph_spmr_macs2 = false;
   // As Macs3FragPeakPipelineParams::before_bedgraphs, with the statistics complete.
   std::function<bool(const Macs3BedCallPeakStats& stats, std::string* error)> before_bedgraphs;
 };
