@@ -4,8 +4,8 @@
 
 **The default changes.** By default the output is again that of MACS2 2.2.9.1 and
 MACS3 3.0.3, as in 1.1.x and earlier; `--macs3` gives that of MACS3 3.1.0, the default
-of 1.2.0 to 1.2.6. No computation changes: each mode writes what 1.2.6 wrote under
-its old flags. See the [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) and the
+of 1.2.0 to 1.2.6. No computation changes on input that 1.2.6 read: each mode writes
+what 1.2.6 wrote under its old flags. See the [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) and the
 README's section on byte identity.
 
 | Input | New default = 1.2.6 with | `--macs3` = 1.2.6 with |
@@ -26,6 +26,9 @@ README's section on byte identity.
 - `--reproducible-multifile`: with several BAMPE files, take the fragment length from
   the last treatment file, as MACS2 and MACS3 do. The default is unchanged (the mean
   over all the files). `--bam-treatment-mean macs3-last` is the older spelling.
+- A single-end BAM file that is not coordinate-sorted is no longer refused. It is read
+  a second time and its tags are sorted in memory, with a message on stderr; the output
+  is that of the sorted file. Unsorted standard input is still refused.
 
 ## 1.2.6 (2026-12-05)
 

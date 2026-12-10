@@ -5,7 +5,8 @@ two choices. By default the peak and summit files are again those of MACS2
 2.2.9.1 and MACS3 v3.0.3, as in v1.1.4 and earlier. `--macs3` gives those of
 MACS3 v3.1.0, which was the default of v1.2.0 to v1.2.6.
 
-No computation changes. Each mode writes what v1.2.6 wrote under its old flags:
+No computation changes on input that v1.2.6 read. Each mode writes what v1.2.6
+wrote under its old flags:
 
 | Input | Default = v1.2.6 with | `--macs3` = v1.2.6 with |
 |---|---|---|
@@ -64,6 +65,16 @@ Each run reports its mode and its effective genome size on stderr.
   merged file in any order. `--bam-treatment-mean macs3-last` is the older
   spelling and still works.
 
+## Unsorted single-end BAM
+
+A single-end BAM file that is not coordinate-sorted was refused through v1.2.6.
+It is now read a second time: its tags are held in memory and sorted by
+chromosome and position, as MACS3 sorts them, and the call goes on. The files
+written, `-B` tracks included, are those of the sorted file, and the run says
+on stderr that it sorted. This holds every tag in memory, 12 bytes each, which
+sorted input never needs. Unsorted standard input cannot be read a second time
+and is still refused, as is unsorted single-end BED with a control.
+
 ## Library
 
 The API and its defaults do not change. The library has no modes; a caller sets
@@ -75,7 +86,8 @@ the fields that the command line sets for each mode ([docs/api.md](api.md)).
   benchmark, 56 runs on its 28 configurations, was repeated with this release
   under the new flag names. All 56 wrote the narrowPeak and summit files of
   v1.2.6, byte for byte.
-- `make test`, with new cases for fragment files in each mode.
+- `make test`, with new cases for fragment files in each mode and for unsorted
+  single-end BAM.
 - The README's test command, from a clean clone at the tag, in each mode.
 
 ## Published figures

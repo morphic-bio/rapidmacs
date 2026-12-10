@@ -157,7 +157,9 @@ default mode writes.
 
 `-t FILE -f BED` (or `-f BAM`) with `--nomodel --extsize N` calls peaks on
 single-end reads as `macs3 callpeak` does. Add `-c FILE` for a matched
-control. The files must be coordinate-sorted; one file per role.
+control. One file per role. Coordinate-sorted files are streamed. An unsorted
+BAM file, or an unsorted BED file without a control, is sorted in memory, and
+the run says so; other unsorted input is refused.
 
 | Flag | Meaning |
 |---|---|
