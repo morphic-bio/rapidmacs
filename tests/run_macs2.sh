@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The default, --macs2 and --macs-version 3.0.3: the subpeaks and genome-size
-# names of MACS2 2.2.9.1; --macs3: the subpeaks of MACS3 3.1.0 with the smoothed
-# slope computed exactly, and with --macs3-legacy-summits in floating point as
-# 3.1.0 computes it; and the length options, by RapidMACS's and MACS's names,
+# names of MACS2 2.2.9.1; --macs3: the subpeaks of MACS3 3.1.0; both with the
+# smoothed slope computed exactly, and with --macs3-legacy-summits in floating
+# point; and the length options, by RapidMACS's and MACS's names,
 # for every format. The references are MACS2's, MACS3 3.1.0's, and for the
 # subpeaks of --macs3 those of MACS3 main (1479c3c) with
 # paper/macs3-1479c3c-summit-slope.patch. Regenerate them with
@@ -10,8 +10,10 @@
 #     MACS3_FIXED=/path/to/patched/macs3
 # or, for the references of the patched MACS3 alone, with
 #   UPDATE_GOLDENS=fixed MACS3_FIXED=/path/to/patched/macs3
-# Two references are RapidMACS's own, from the x86-64 build
-# (symmetric_summits_x86_64_*); UPDATE_GOLDENS=build writes them again.
+# One reference is MACS3 3.0.3's with the Sandybridge kernels
+# (symmetric_summits_macs303_sandybridge; UPDATE_GOLDENS=sym303 with MACS3_303),
+# and one is RapidMACS's own, from the x86-64 build
+# (symmetric_summits_x86_64_legacy; UPDATE_GOLDENS=build writes it again).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -103,22 +105,35 @@ for t in 1 8; do
   [[ "$(wc -l < sym.np)" == 40 && "$(wc -l < sym2.np)" == 80 ]] || fail "symmetric summits: $(wc -l < sym.np) rows with --macs3 and $(wc -l < sym2.np) by default, not 40 and 80"
 done
 echo "PASS: summits with a smoothed slope of exactly 0: --macs3 equals the patched MACS3 (40 rows), the default keeps all 80"
-# The default mode and --macs3-legacy-summits compute the slope in floating
-# point, where a slope of exactly 0 comes out as a rounding error whose sign
-# places the summit. A compiler that fuses a multiplication and an addition
-# rounds differently and moves such summits by one base; FP_CXXFLAGS in the
-# Makefile switches that off. The references are the files of the x86-64 build,
-# not of MACS, whose own files there depend on the processor: every build of
-# RapidMACS has to write them.
-for mode in default legacy; do
-  flag=(); [[ "${mode}" == legacy ]] && flag=(--macs3-legacy-summits)
-  "${CLI}" ${sym[@]+"${sym[@]}"} ${flag[@]+"${flag[@]}"} -n x --macs3-frag-narrowpeak symb.np --macs3-frag-summits symb.sm >log 2>&1 || fail "symmetric summits, ${mode}: exit $?"
-  ref="${GOLDEN}/symmetric_summits_x86_64_${mode}"
-  if [[ "${UPDATE_GOLDENS:-0}" == build ]]; then mkdir -p "${ref}"; cp symb.np "${ref}/x_peaks.narrowPeak"; cp symb.sm "${ref}/x_summits.bed"; fi
-  cmp symb.np "${ref}/x_peaks.narrowPeak" && cmp symb.sm "${ref}/x_summits.bed" ||
-    fail "symmetric summits, ${mode}: this build places summits of zero slope differently from the x86-64 build (a compiler that fuses multiplication and addition does; see FP_CXXFLAGS in the Makefile)"
+# The place of each of the 80 summits. The default mode computes the slope
+# exactly, as --macs3 does, and MACS2's rules keep a summit of zero slope at the
+# first of its two marks. MACS computes the slope in floating point, and its
+# files at such summits depend on its linear algebra library and the processor
+# (docs/methodology.md, section 8.1): the reference is the file that MACS3 3.0.3
+# writes with OpenBLAS's Sandybridge kernels, one of them. Regenerate it with
+#   UPDATE_GOLDENS=sym303 MACS3_303=/path/to/macs3-3.0.3
+if [[ "${UPDATE_GOLDENS:-0}" == sym303 ]]; then
+  OPENBLAS_CORETYPE=Sandybridge "${MACS3_303:?}" callpeak ${sym[@]+"${sym[@]}"} -n x --outdir ref_sym303 >ref.log 2>&1 || fail "MACS3 3.0.3 on the symmetric summits"
+  mkdir -p "${GOLDEN}/symmetric_summits_macs303_sandybridge"; cp ref_sym303/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/symmetric_summits_macs303_sandybridge/"
+fi
+for t in 1 8; do
+  "${CLI}" ${sym[@]+"${sym[@]}"} -n x --macs3-frag-narrowpeak symd.np --macs3-frag-summits symd.sm --peak-caller-threads "${t}" >log 2>&1 || fail "symmetric summits, default: exit $?"
+  cmp symd.np "${GOLDEN}/symmetric_summits_macs303_sandybridge/x_peaks.narrowPeak" && cmp symd.sm "${GOLDEN}/symmetric_summits_macs303_sandybridge/x_summits.bed" ||
+    fail "symmetric summits, default: differs from MACS3 3.0.3 with the Sandybridge kernels at ${t} threads"
 done
-echo "PASS: summits with a smoothed slope of exactly 0 are placed as by the x86-64 build (default mode and --macs3-legacy-summits)"
+echo "PASS: summits with a smoothed slope of exactly 0: the default mode writes the file of MACS3 3.0.3 with the Sandybridge kernels (80 rows)"
+# --macs3-legacy-summits computes the slope in floating point with one running
+# sum, where a slope of exactly 0 comes out as a rounding error whose sign
+# places the summit. A compiler that fuses a multiplication and an addition
+# rounds differently and moves such summits; FP_CXXFLAGS in the Makefile
+# switches that off. The reference is the file of the x86-64 build, not of
+# MACS: every build of RapidMACS has to write it.
+"${CLI}" ${sym[@]+"${sym[@]}"} --macs3-legacy-summits -n x --macs3-frag-narrowpeak symb.np --macs3-frag-summits symb.sm >log 2>&1 || fail "symmetric summits, legacy: exit $?"
+ref="${GOLDEN}/symmetric_summits_x86_64_legacy"
+if [[ "${UPDATE_GOLDENS:-0}" == build ]]; then mkdir -p "${ref}"; cp symb.np "${ref}/x_peaks.narrowPeak"; cp symb.sm "${ref}/x_summits.bed"; fi
+cmp symb.np "${ref}/x_peaks.narrowPeak" && cmp symb.sm "${ref}/x_summits.bed" ||
+  fail "symmetric summits, legacy: this build places summits of zero slope differently from the x86-64 build (a compiler that fuses multiplication and addition does; see FP_CXXFLAGS in the Makefile)"
+echo "PASS: summits with a smoothed slope of exactly 0 are placed as by the x86-64 build (--macs3-legacy-summits)"
 # The older single-end path, the paths that also write bedGraphs, and no other
 # options: --macs3 --call-summits is the same rule everywhere.
 for rule in fixed 310; do

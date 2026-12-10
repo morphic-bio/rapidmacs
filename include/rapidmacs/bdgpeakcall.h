@@ -48,9 +48,10 @@ bool RunMacs3StyleBdgPeakCallFromBedGraph(const std::string& path_bdg,
 // 3.1.0 marks a summit whose smoothed slope is 0 twice and then drops both
 // marks, and whether a slope is 0 depends there on rounding errors
 // (docs/methodology.md, section 8.1); with the exact slope every such summit is
-// dropped, on every machine. kMacs310Subpeaks computes the slope in floating
-// point as 3.1.0 does. An int parameter takes these, so `true` is
-// kMacs3Subpeaks.
+// dropped, on every machine. kMacs2Subpeaks computes the slope exactly too, and
+// MACS2's rules keep such a summit at the first mark. kMacs310Subpeaks is the
+// rules of 3.1.0 with the slope in floating point. An int parameter takes
+// these, so `true` is kMacs3Subpeaks.
 enum { kNoSubpeaks = 0, kMacs3Subpeaks = 1, kMacs2Subpeaks = 2, kMacs310Subpeaks = 3 };
 inline int SubpeakRule(bool call_summits, bool macs2, bool macs310) {
   return !call_summits ? kNoSubpeaks

@@ -662,11 +662,18 @@ int SmoothedDerivativeSign(double x) {
   return (rounded > 0.0) - (rounded < 0.0);
 }
 
-// SignalProcessing.maxima of MACS. rounded_weights: the slope with MACS's
-// floating-point weights k/sum(k^2), so that a slope of exactly 0 comes out as a
-// rounding error of either sign. Otherwise the slope is computed with integer
-// weights and a slope of 0 is 0. The signs + 0 - then give two maxima at
-// neighbouring positions, as in MACS, and 3.1.0's peak-shape filter drops both.
+// SignalProcessing.maxima of MACS. The slope is computed with integer weights,
+// so a slope of 0 is 0. The signs + 0 - then give two maxima at neighbouring
+// positions, as in MACS: MACS2's rules keep the first as the summit and 3.1.0's
+// peak-shape filter drops both. MACS computes the slope in floating point.
+// Where it is exactly 0 its result is a rounding error, which rounds to 0 at
+// most such positions and otherwise depends on the linear algebra library and
+// the processor (docs/methodology.md, section 8.1).
+// rounded_weights (--macs3-legacy-summits only): the weights k/sum(k^2) in
+// floating point, added in one running sum. Its rounding error is several
+// times that of MACS's dot product and often does not round to 0; under MACS2's
+// rules a positive one moves the summit by one base. The default mode computed
+// the slope this way through 1.1.4, and --macs2 in 1.2.0 to 1.2.6.
 std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
                                        int32_t window_size, bool rounded_weights) {
   std::vector<int32_t> maxima;
@@ -1023,7 +1030,7 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       }
     }
     std::vector<int32_t> summit_offsets =
-        Macs3SignalMaxima(peakdata, min_length, subpeaks != kMacs3Subpeaks);
+        Macs3SignalMaxima(peakdata, min_length, subpeaks == kMacs310Subpeaks);
     if (!summit_offsets.empty()) {
       const int32_t peak_length = r.end - r.start;
       const auto lo = std::lower_bound(summit_offsets.begin(),

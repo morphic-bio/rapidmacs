@@ -49,8 +49,9 @@ CXXFLAGS ?= -std=c++11 -Wall -Wextra -O3 $(OPENMP_CXXFLAGS) $(ARCH_CXXFLAGS)
 # No floating-point contraction. Where the processor has the instruction (always
 # on 64-bit ARM; on x86-64 with -mfma or -march=native) a compiler may fuse a
 # multiplication and an addition into one, which rounds once instead of twice.
-# With --call-summits in the default mode that changes the sign of a smoothed
-# slope that is exactly 0, and with it the place of the summit, by one base.
+# With --call-summits --macs3-legacy-summits, which computes the smoothed slope
+# in floating point, that changes the sign of a slope that is exactly 0, and
+# with it the summit. (The other modes compute the slope exactly.)
 # With contraction off every build writes the same files. The x86-64 build
 # above has no such instruction and is the same binary with and without the
 # flag. It is kept out of CXXFLAGS so that overriding CXXFLAGS does not drop it.

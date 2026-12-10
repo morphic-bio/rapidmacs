@@ -30,8 +30,21 @@ README's section on byte identity.
   that a rounding error hides. The default mode keeps these summits, as MACS2 does.
   `--macs3-legacy-summits` computes the slope in floating point, as 3.1.0 does.
   `paper/macs3-1479c3c-summit-slope.patch` is now the change of the slope alone.
-- The Makefile compiles with `-ffp-contract=off`. With `--call-summits`, the default mode
-  and `--macs3-legacy-summits` compute the smoothed slope in floating point. A build
+- With `--call-summits` the default mode computes the smoothed slope exactly too.
+  Through 1.2.6 the mode that follows MACS2 (the default through 1.1.4, `--macs2` in
+  1.2.0 to 1.2.6) computed it in floating point with one running sum over the window.
+  Where the slope is exactly 0, MACS's own rounding error rounds to 0 at most summits;
+  the running sum's is several times larger, and where it came out positive the summit
+  was one base from MACS2's. On two whole libraries (the ArchR command on a PBMC
+  sample, the ENCODE ATAC-seq pipeline's command on GM12878) 1.2.6 with `--macs2` did
+  not write 44 of 683,342 and 58 of 256,600 summits of MACS2 2.2.9.1. The default mode
+  now writes the files of MACS3 3.0.3 there, byte for byte. MACS2 as installed on the
+  test machine differs from them in 3 and 18 summits, as it does from itself with the
+  kernels of another processor ([docs/methodology.md](docs/methodology.md), section
+  8.1).
+- The Makefile compiles with `-ffp-contract=off`. With `--call-summits`,
+  `--macs3-legacy-summits` computes the smoothed slope in floating point, as the mode
+  that follows MACS2 did through 1.2.6. A build
   whose compiler fused a multiplication and an addition (the compilers' default on
   64-bit ARM, and on x86-64 with `-mfma` or `-march=native`) placed a summit whose slope
   is exactly 0 one base from where the x86-64 release places it: 32 of the 80 summits

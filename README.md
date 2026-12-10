@@ -212,7 +212,7 @@ reports its mode and its effective genome size on stderr.
 | BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
-| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed exactly; with `--macs3-legacy-summits`, in floating point as v3.1.0 computes it |
+| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors; the smoothed slope is computed exactly | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed exactly; with `--macs3-legacy-summits`, in floating point |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 | The values of `-B --SPMR` tracks | MACS2 2.2.9.1; on fragment files MACS3's | MACS3 v3.0.3 and v3.1.0, which write the same values |
@@ -257,20 +257,28 @@ MACS2 may write other last digits. To compare tracks with MACS3 v3.0.3, use
 its peak and summit files are those of the default mode.
 
 **`--call-summits`.** MACS places subpeaks by the sign of a smoothed slope, and
-its smoothing coefficients carry rounding errors that depend on the processor,
-so the same MACS can write different files on different machines. RapidMACS
-writes the same file on all of them, and from v1.3.0 it is compiled without
-floating-point contraction (`-ffp-contract=off`), so that a build for another
-processor places every summit as the x86-64 build does
-([release notes](docs/RELEASE_NOTES_v1.3.0.md)). Identity with a released MACS under this
+its smoothing coefficients carry rounding errors that depend on the linear
+algebra library and the processor, so the same MACS can write different files
+on different machines. RapidMACS computes the slope exactly, in both modes, and
+writes the same file on all of them. Identity with a released MACS under this
 option is therefore stated for the inputs and machine tested
 ([methodology](docs/methodology.md), section 8.1). A summit whose smoothed slope
 is exactly 0 is kept by the rules of MACS2 and MACS3 through v3.0.4 and dropped
-by the rule of v3.0.5 and later. In MACS3 a rounding error decides whether a
-slope is 0, so which of these summits it drops depends on the processor. The
-default mode keeps them, as MACS2 does. `--macs3` computes the slope exactly and
-drops every one of them, on every machine. `--macs3-legacy-summits` computes it
-in floating point, as v3.1.0 does, and equals v3.1.0 where the rounding agrees.
+by the rule of v3.0.5 and later. In MACS a rounding error decides whether a
+slope is 0: under MACS2's rules it can move such a summit by one base, and under
+those of v3.0.5 and later it decides whether the summit is dropped. The default
+mode keeps these summits, as MACS2 does, and places them where MACS2 does when
+its rounding error rounds to 0, which it does at most of them. `--macs3` drops
+every one of them, on every machine. On two whole libraries (the ArchR command
+on a PBMC sample, the ENCODE ATAC-seq pipeline's command on GM12878) the default
+mode writes the files of MACS3 v3.0.3 byte for byte; MACS2 2.2.9.1 as installed
+on the test machine differs from them in 3 of 683,342 and 18 of 256,600 summits.
+Through v1.2.6 the mode that follows MACS2 computed the slope in floating point
+with a larger rounding error than MACS's, and differed from MACS2 in 44 and 58.
+`--macs3-legacy-summits` still computes the slope that way and equals v3.1.0
+where the rounding agrees; for it RapidMACS is compiled without floating-point
+contraction (`-ffp-contract=off`), so that every build writes the same file
+([release notes](docs/RELEASE_NOTES_v1.3.0.md)).
 In v1.2.0, where the default
 mode was the option `--macs2`, it was checked against MACS2 2.2.9.1 on 504 calls
 of BAMPE, BEDPE, BED and BAM input, with and without a control: peaks and

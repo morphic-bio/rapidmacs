@@ -353,8 +353,8 @@ in that code:
 5. a maximum in a gap below the cutoff was given to the first piece of the peak.
 
 By default RapidMACS follows MACS2 2.2.9.1 and MACS3 through 3.0.4 (`--macs2`). With
-`--macs3` it follows 3.1.0, with the smoothed slope computed exactly (below); with
-`--macs3-legacy-summits` the slope is computed in floating point, as in 3.1.0. For fragment files without a control the mode also
+`--macs3` it follows 3.1.0. Both modes compute the smoothed slope exactly (below); with
+`--macs3-legacy-summits` the slope is computed in floating point. For fragment files without a control the mode also
 selects the summit rule, which MACS3 applies when no maximum survives. A fragment file
 with a control follows 3.1.0 in both modes.
 Peak intervals are the same in both sets. On three human chromosomes (11.9
@@ -416,25 +416,63 @@ and pycisTopic commands on 100,000 read pairs the files are the same (12,900 and
 machine of these tests, 7 of the 550,639 peaks of the ArchR command and 18 of
 the 331,192 of the pycisTopic command differ.
 
-**What `--macs3-legacy-summits` can and cannot match.** It computes the slope in
-floating point, with the coefficients k / sum(k²), as 3.1.0 does. RapidMACS
-computes those coefficients directly and is deterministic, so it cannot match
-every installation of MACS there. For the ArchR command on the 11.9 million
-fragments, 598,655 of MACS3's 598,682 rows are equal (27 differ); RapidMACS
-writes 598,709 rows. This is not new: RapidMACS 1.1.3 and MACS3 3.0.3 have
-668,214 of 668,263 rows equal (49 differ).
+**What the default mode does.** It computes the slope exactly too and applies
+MACS2's rules, under which the first of the two marks at a slope of 0 is the
+summit. MACS's own value there is a rounding error: the error of its
+coefficients times the pileup, plus that of the sum. Where it rounds to 0 at the
+sixteenth decimal, or is negative, MACS places the summit where the exact slope
+does; where it is positive, one base further. Its size and sign depend on the
+smoothing width, the NumPy and OpenBLAS versions and the processor.
 
-**Builds of RapidMACS.** The default mode and `--macs3-legacy-summits` compute
-the slope in floating point, so a slope of exactly 0 is a rounding error there
-too, and its sign places the summit. A compiler that fuses a multiplication and
-an addition into one instruction rounds differently. The Makefile compiles with
-`-ffp-contract=off` from v1.3.0 on, so that every build places these summits as
-the x86-64 build does; the x86-64 binary is the same with and without the flag.
-Built for x86-64 with `-mfma` and without the flag, the same source moves 32 of
-the 80 summits of the symmetric fixture by one base in the default mode, and
-with `--macs3-legacy-summits` it writes 54 rows where the release build writes
-62; with the flag it writes the files of the release build. `--macs3` computes
-the slope exactly and does not depend on this. Not run on ARM.
+Through v1.2.6 the mode that follows MACS2 (the default through v1.1.4, `--macs2`
+in v1.2.0 to v1.2.6) computed the slope in floating point, with the coefficients
+k / sum(k²) and one running sum over the window. On two whole libraries (the
+ArchR command on a PBMC sample, 683,342 summits, and the ENCODE ATAC-seq
+pipeline's command on GM12878, 256,600; smoothing width 151 bp) it did not write
+44 and 58 of the summits of MACS2 2.2.9.1. In the 116 peaks concerned there are
+242 positions where the exact slope is 0. MACS's value rounded to 0 at 204 to
+227 of them and was positive at 0 to 21, depending on the build and the kernels
+(NumPy 1.24.3 and 2.5.5, each with two settings of `OPENBLAS_CORETYPE`). The
+running sum's error is several times larger (a median of 4e-17 and 5e-17 on the
+two libraries, against 4e-18 to 2e-17) and was positive at 105 of them. The same
+sum with MACS's own coefficients and the order of additions of OpenBLAS's dot
+product reproduces the files of four MACS runs byte for byte, so nothing else
+differs.
+
+With the exact slope the default mode writes the narrowPeak and summit files of
+MACS3 3.0.3 on both libraries, byte for byte, and on the first also those of
+MACS2 2.2.9.1 run with OpenBLAS's Haswell or Sandybridge kernels. MACS2 as
+installed on the test machine (NumPy 1.24.3 with OpenBLAS 0.3.21, which selects
+its Prescott kernels on that processor) differs from those files in 3 and 18
+summits. At other widths MACS's files differ more among themselves. On a BEDPE
+command on the 11.9 million fragments (width 171 bp, 401,699 rows), MACS2 with
+three settings of the kernels and MACS3 3.0.3 with two wrote five files, 2 to 33
+rows apart. The default mode is 1 to 32 rows from each, writes every row that
+all five write and no row that none of them writes; v1.2.6 with `--macs2` is 25
+to 38 rows from each, lacks 15 rows that all five write and writes 16 that none
+writes. With `--min-length 50` (width 51 bp, 535,496 rows) the five files are
+690 to 3,751 rows apart; the default mode is 133 to 3,555 rows from each and
+v1.2.6 with `--macs2` 4,871 to 7,047.
+
+**What `--macs3-legacy-summits` can and cannot match.** It computes the slope in
+floating point, with the coefficients k / sum(k²) and one running sum.
+RapidMACS computes those coefficients directly and is deterministic, so it
+cannot match every installation of MACS there. For the ArchR command on the 11.9
+million fragments, 598,655 of MACS3's 598,682 rows are equal (27 differ);
+RapidMACS writes 598,709 rows.
+
+**Builds of RapidMACS.** `--macs3-legacy-summits` computes the slope in
+floating point, as the mode that follows MACS2 did through v1.2.6, so a slope of
+exactly 0 is a rounding error there too, and its sign places the summit. A
+compiler that fuses a multiplication and an addition into one instruction rounds
+differently. The Makefile compiles with `-ffp-contract=off` from v1.3.0 on, so
+that every build places these summits as the x86-64 build does; the x86-64
+binary is the same with and without the flag. Built for x86-64 with `-mfma` and
+without the flag, the source of v1.2.6 moves 32 of the 80 summits of the
+symmetric fixture by one base with `--macs2`, and with `--macs3-legacy-summits`
+it writes 54 rows where the release build writes 62; with the flag v1.3.0 writes
+the files of the release build. The default mode and `--macs3` compute the slope
+exactly and do not depend on this. Not run on ARM.
 
 To find out whether anything else differs, the exact signals RapidMACS uses were
 given to MACS3's own routines. Number of peaks on three chromosomes in which the
