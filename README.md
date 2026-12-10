@@ -70,9 +70,12 @@ the local background windows) to curves that are written in coordinate
 order. The input is not sorted and no array holds one entry per read. An
 uncompressed BED file and a BAM, indexed or not, are cut inside chromosomes, so
 `--peak-caller-threads` readers work in parallel. Compressed BED and standard
-input are read by one reader. Unsorted BED falls back to collecting and sorting the tags,
-and says so; unsorted BAM is refused. Single-end calls take one treatment and
-at most one control file.
+input are read by one reader. Unsorted input is sorted in memory, and the caller
+says so: BED by collecting and sorting the tags, a BAM file by reading it again
+and sorting its tags by chromosome, as MACS3 does. This holds every tag in
+memory, which sorted input never needs. Unsorted standard input, and unsorted
+BED with a control, are refused. Single-end calls take one treatment and at
+most one control file.
 
 On coordinate-sorted BAMPE input, the v1.1 peak caller builds pileup and
 background counts as it reads the alignments. It stores runs of constant

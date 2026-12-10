@@ -62,7 +62,9 @@ SingleEndStreamStatus StreamSingleEndBed(const std::string& path,
 // for up to params.threads readers: at index chunk starts when it has an
 // index, otherwise at record starts found in BGZF blocks and checked when the
 // pieces meet. Standard input is parsed by one reader. Records are filtered
-// as MACS3's BAM parser filters them.
+// as MACS3's BAM parser filters them. A regular file found out of coordinate
+// order is read again, announced on stderr, with its tags held in memory and
+// sorted by chromosome; `unsorted` is returned only for standard input.
 SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
                                          const SingleEndStreamParams& params,
                                          SingleEndStream* out, std::string* error);

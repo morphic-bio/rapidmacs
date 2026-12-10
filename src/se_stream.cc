@@ -1305,6 +1305,80 @@ void ReadBamStream(htsFile* fp, const sam_hdr_t* header, const std::string& path
   pieces->push_back(std::move(head));
 }
 
+// The fallback for a BAM file that is not coordinate-sorted: every accepted
+// tag is held in memory, the tags of each chromosome are sorted by position,
+// and they then go through the same rings as the tags of a sorted file, so
+// the files written are those of the sorted input. MACS3 also loads every tag
+// and sorts it. This holds the whole input (12 bytes a tag); a sorted file
+// needs none of it. Standard input cannot be read again and stays refused.
+void ReadBamSorted(const std::string& path, const SingleEndStreamParams& params,
+                   std::vector<PieceResult>* pieces, std::vector<int32_t>* first_qlen) {
+  SamHeader header(nullptr, sam_hdr_destroy);
+  SamFile fp = OpenBam(path, &header);
+  if (params.threads > 1) hts_set_threads(fp.get(), params.threads);
+  SeBamReader reader(fp->fp.bgzf);
+  const int n = header->n_targets;
+  std::vector<std::vector<SeTag>> tags(n);
+  // A chromosome with records is opened, as in a sorted file, even when none
+  // of its records is accepted; first holds its first position.
+  std::vector<int32_t> first(n, INT32_MAX);
+  PieceResult head;
+  SeBamRecord r;
+  int status;
+  while ((status = reader.Next(&r)) == 1) {
+    ++head.lines;
+    // MACS3 BAMParser.tsize: l_seq of the first ten records of the file as it is.
+    if (first_qlen->size() < 10) first_qlen->push_back(r.l_qseq);
+    if (r.tid < 0) continue;
+    if (r.tid >= n) throw std::runtime_error(path + ": invalid BAM reference ID");
+    first[r.tid] = std::min(first[r.tid], r.pos);
+    if (r.accept) tags[r.tid].push_back({r.pos, r.five, r.strand});
+  }
+  if (status < 0) throw std::runtime_error(path + ": truncated or invalid BAM record");
+  fp.reset();
+  {
+    // Chromosomes are sorted in parallel. The order of equal positions does
+    // not change the result; the full key keeps the run reproducible.
+    std::atomic<int> next(0);
+    auto work = [&] {
+      for (int t; (t = next++) < n;)
+        std::sort(tags[t].begin(), tags[t].end(), [](const SeTag& a, const SeTag& b) {
+          return a.start != b.start ? a.start < b.start
+                                    : a.five != b.five ? a.five < b.five : a.strand < b.strand;
+        });
+    };
+    std::vector<std::thread> pool;
+    for (int w = 1; w < std::min(params.threads, n); ++w) pool.emplace_back(work);
+    work();
+    for (auto& t : pool) t.join();
+  }
+  const int workers = params.threads > 1 ? params.threads - 1 : 0;
+  std::unique_ptr<ChromPipeline> pipeline(workers ? new ChromPipeline(params, workers) : nullptr);
+  std::unique_ptr<TagSink> sink(workers ? nullptr : new TagSink(params, &head));
+  for (int t = 0; t < n; ++t) {
+    if (first[t] == INT32_MAX) continue;
+    const std::string name = header->target_name[t];
+    const int64_t len = std::min<int64_t>(header->target_len[t], INT32_MAX);
+    if (pipeline)
+      pipeline->Begin(name, len);
+    else
+      sink->Begin(name, len, first[t]);
+    for (const SeTag& g : tags[t]) {
+      if (pipeline)
+        pipeline->Add(g.start, g.five, g.strand);
+      else
+        sink->Add(g.start, g.five, g.strand, 0);
+    }
+    std::vector<SeTag>().swap(tags[t]);
+  }
+  if (sink) sink->Close();
+  sink.reset();
+  if (pipeline) {
+    for (auto& piece : pipeline->Finish()) pieces->push_back(std::move(piece));
+  }
+  pieces->push_back(std::move(head));
+}
+
 bool ValidParams(const SingleEndStreamParams& params, std::string* error) {
   if (params.extsize < 1 || params.llocal < 1 || params.slocal < 0 || params.cap == 0 ||
       params.cap < -1) {
@@ -1399,12 +1473,13 @@ SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
   if (!ValidParams(params, error)) return SingleEndStreamStatus::error;
   std::vector<PieceResult> pieces;
   std::vector<int32_t> first_qlen;
+  struct stat st;
+  const bool regular = path != "-" && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+  bool out_of_order = false;  // found before any piece was read
   try {
     SamHeader header(nullptr, sam_hdr_destroy);
     SamFile fp = OpenBam(path, &header);
     const int64_t first = bgzf_tell(fp->fp.bgzf);
-    struct stat st;
-    const bool regular = path != "-" && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
     std::vector<BamCut> cuts;
     bool cut = false, indexed = false;
     if (params.threads > 1 && regular) {
@@ -1437,13 +1512,13 @@ SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
       if (!placed.empty()) {
         placed.insert(placed.begin(), BamCut{-1, -1, -1});
         names.insert(names.begin(), std::string());
-        if (!JointsOf(placed, names, &joints)) return SingleEndStreamStatus::unsorted;
+        out_of_order = !JointsOf(placed, names, &joints);
       }
       std::vector<int64_t> sizes;
       for (size_t i = 0; i < cuts.size(); ++i)
         sizes.push_back(((i + 1 < cuts.size() ? cuts[i + 1].offset : st.st_size << 16) -
                          cuts[i].offset) >> 16);
-      out->readers = ReadPieces(cuts.size(), params.threads, sizes, &pieces,
+      if (!out_of_order) out->readers = ReadPieces(cuts.size(), params.threads, sizes, &pieces,
                                 [&](size_t i, PieceResult* piece) {
         ReadBamPiece(path, header.get(), cuts[i], i + 1 < cuts.size() ? cuts[i + 1].offset : -1,
                      params, &joints, piece);
@@ -1451,7 +1526,7 @@ SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
       bool joint_failure = false;
       for (const auto& piece : pieces) joint_failure |= piece.joint_failure;
       const bool long_reads = CapNeedsWholeChromosomes(pieces, params);
-      if (joint_failure || long_reads) {
+      if (!out_of_order && (joint_failure || long_reads)) {
         fprintf(stderr, "[RapidMACS] %s: %s; reading again with one parser\n", path.c_str(),
                 joint_failure ? "a reader cut was not at a record start"
                               : "reads longer than 4096 bp next to a reader cut");
@@ -1460,12 +1535,12 @@ SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
         first_qlen.clear();
       }
     }
-    if (!cut) {
+    if (!cut && !out_of_order) {
       // One parser; inflation in the htslib pool, chromosomes to consumers.
       if (params.threads > 1) hts_set_threads(fp.get(), params.threads);
       ReadBamStream(fp.get(), header.get(), path, params, &pieces, &first_qlen);
       out->readers = 1;
-    } else {
+    } else if (cut && !out_of_order) {
       fprintf(stderr, "[RapidMACS] %s: %zu %s pieces, %d readers\n", path.c_str(), cuts.size(),
               indexed ? "indexed" : "unindexed", out->readers);
     }
@@ -1473,8 +1548,24 @@ SingleEndStreamStatus StreamSingleEndBam(const std::string& path,
     *error = e.what();
     return SingleEndStreamStatus::error;
   }
-  const int readers = out->readers;
-  const SingleEndStreamStatus status = Collect(pieces, params, out, error);
+  int readers = out->readers;
+  SingleEndStreamStatus status =
+      out_of_order ? SingleEndStreamStatus::unsorted : Collect(pieces, params, out, error);
+  if (status == SingleEndStreamStatus::unsorted && regular) {
+    fprintf(stderr, "[RapidMACS] %s: single-end BAM records out of coordinate order; reading "
+                    "again and sorting the tags in memory\n", path.c_str());
+    *out = SingleEndStream();
+    pieces.clear();
+    first_qlen.clear();
+    try {
+      ReadBamSorted(path, params, &pieces, &first_qlen);
+    } catch (const std::exception& e) {
+      *error = e.what();
+      return SingleEndStreamStatus::error;
+    }
+    readers = 1;
+    status = Collect(pieces, params, out, error);
+  }
   out->readers = readers;
   if (status == SingleEndStreamStatus::ok && !first_qlen.empty()) {
     double sum = 0;

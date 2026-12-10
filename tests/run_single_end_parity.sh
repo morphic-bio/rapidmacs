@@ -99,6 +99,54 @@ cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak"
 cmp -s "${out}/se_summits.bed" "${GOLDEN}/t_k1/se_summits.bed"
 echo "PASS: unsorted single-end BED falls back with a message and gives the same files"
 
+# Unsorted BAM: an announced in-memory sort of the tags gives the files of the sorted input.
+# The treatment, the control or both may be out of order; standard input cannot be read again.
+python3 -I "${REPO_ROOT}/tests/make_unsorted_bam.py" "${T_BAM}" "${WORK}/t.unsorted.bam" >/dev/null
+python3 -I "${REPO_ROOT}/tests/make_unsorted_bam.py" "${C_BAM}" "${WORK}/c.unsorted.bam" >/dev/null
+bam_common=(-f BAM -g hs --nomodel -q 0.05 -n se --extsize 200)
+for spec in "bam_tc t.unsorted.bam c.unsorted.bam 2" "bam_tc - c.unsorted.bam 1" \
+            "bam_t_all t.unsorted.bam - 1"; do
+  read -r golden t c announced <<<"${spec}"
+  if [[ "${t}" == - ]]; then t="${T_BAM}"; else t="${WORK}/${t}"; fi
+  cargs=(); [[ "${c}" != - ]] && cargs=(-c "${WORK}/${c}")
+  dup=(--keep-dup 1); [[ "${golden}" == bam_t_all ]] && dup=(--shift -50 --keep-dup all)
+  for threads in 1 4; do
+    out="${WORK}/unsorted_${golden}_${c}_${threads}"; mkdir -p "${out}"
+    "${CLI}" -t "${t}" ${cargs[@]+"${cargs[@]}"} "${bam_common[@]}" "${dup[@]}" \
+      --outdir "${out}" --peak-caller-threads "${threads}" >"${out}/run.log" 2>&1
+    n="$(grep -c 'out of coordinate order; reading again and sorting the tags in memory' \
+         "${out}/run.log" || true)"
+    [[ "${n}" == "${announced}" ]] || {
+      echo "FAIL: unsorted BAM ${golden} (${c}) at ${threads} threads: ${n} announcements, expected ${announced}" >&2
+      exit 1; }
+    for f in se_peaks.narrowPeak se_summits.bed; do
+      cmp -s "${out}/${f}" "${GOLDEN}/${golden}/${f}" || {
+        echo "FAIL: unsorted BAM ${golden} (${c}) at ${threads} threads: ${f} differs from MACS3 3.0.3" >&2
+        exit 1; }
+    done
+  done
+done
+# -B: the tracks of the unsorted input are those of the sorted input.
+for src in sorted unsorted; do
+  t="${T_BAM}"; c="${C_BAM}"
+  if [[ "${src}" == unsorted ]]; then t="${WORK}/t.unsorted.bam"; c="${WORK}/c.unsorted.bam"; fi
+  out="${WORK}/bdg_${src}"; mkdir -p "${out}"
+  "${CLI}" -t "${t}" -c "${c}" "${bam_common[@]}" --keep-dup 1 -B --outdir "${out}" \
+    --peak-caller-threads 4 >"${out}/run.log" 2>&1
+done
+for f in se_peaks.narrowPeak se_summits.bed se_treat_pileup.bdg se_control_lambda.bdg; do
+  cmp -s "${WORK}/bdg_sorted/${f}" "${WORK}/bdg_unsorted/${f}" || {
+    echo "FAIL: unsorted BAM with -B: ${f} differs from that of the sorted input" >&2; exit 1; }
+done
+log="${WORK}/unsorted_stdin.log"
+if "${CLI}" -t - "${bam_common[@]}" --outdir "${WORK}/unsorted_stdin" <"${WORK}/t.unsorted.bam" \
+     >"${log}" 2>&1; then
+  echo "FAIL: unsorted single-end BAM on standard input was not refused" >&2; exit 1
+fi
+grep -q "not coordinate-sorted (stdin); sort it (samtools sort)" "${log}" || {
+  echo "FAIL: the refusal of unsorted BAM on standard input does not say so:" >&2; cat "${log}" >&2; exit 1; }
+echo "PASS: unsorted single-end BAM is sorted in memory with a message and gives MACS3 3.0.3's files; stdin is refused"
+
 # Refusals: each stops and names what it refuses.
 refuse() {  # pattern args...
   local pattern=$1; shift
