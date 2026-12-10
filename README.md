@@ -259,7 +259,10 @@ its peak and summit files are those of the default mode.
 **`--call-summits`.** MACS places subpeaks by the sign of a smoothed slope, and
 its smoothing coefficients carry rounding errors that depend on the processor,
 so the same MACS can write different files on different machines. RapidMACS
-writes the same file on all of them. Identity with a released MACS under this
+writes the same file on all of them, and from v1.3.0 it is compiled without
+floating-point contraction (`-ffp-contract=off`), so that a build for another
+processor places every summit as the x86-64 build does
+([release notes](docs/RELEASE_NOTES_v1.3.0.md)). Identity with a released MACS under this
 option is therefore stated for the inputs and machine tested
 ([methodology](docs/methodology.md), section 8.1). A summit whose smoothed slope
 is exactly 0 is kept by the rules of MACS2 and MACS3 through v3.0.4 and dropped

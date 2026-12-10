@@ -108,6 +108,31 @@ commands on 100,000 read pairs; on chr1 to chr3 it differs in 2 to 18 peaks of
 each command (7 of 550,639 for the ArchR command), and the intervals are the
 same.
 
+## The same summits from every build
+
+With `--call-summits`, the default mode and `--macs3-legacy-summits` compute the
+smoothed slope in floating point, as the MACS versions they follow do. Where the
+slope is exactly 0 the result is a rounding error, and its sign places the
+summit. A compiler may fuse a multiplication and an addition into one
+instruction where the processor has one, which rounds once instead of twice.
+Compilers do this by default on 64-bit ARM, and on x86-64 when given `-mfma` or
+`-march=native`. Such a build of an earlier release places these summits one
+base from where the x86-64 release places them: 32 of the 80 summits of the
+input above, and 23 of 561,577 and 29 of 164,800 peaks on two whole libraries
+(the ArchR command on a PBMC sample, the ENCODE ATAC-seq pipeline's command on
+GM12878). The releases tested, v1.0.1, v1.1.1 to v1.1.3, v1.2.0 and v1.2.6,
+have this in the mode that follows MACS2, and v1.2.0 and v1.2.6 also with
+`--macs3-legacy-summits`. The modes that compute the slope exactly do not: the
+default of v1.2.0 to v1.2.6, and `--macs3` in this release.
+
+v1.3.0 is compiled with `-ffp-contract=off`, which the Makefile adds to every
+compile command, also when `CXXFLAGS` is overridden. The x86-64 build has no
+such instruction and is the same binary with and without the flag, so its
+output does not change. A build for x86-64 with `-mfma` then writes the files of
+the release build in all four settings. This was measured on x86-64; it has not
+been run on ARM. `make test` compares the place of these summits with the files
+of the x86-64 build, in the default mode and with `--macs3-legacy-summits`.
+
 ## Signal per million reads
 
 With `-B --SPMR` each value of both tracks is divided by the depth of the
@@ -158,6 +183,9 @@ MACS2's values.
   formats with and without a control and on 333 small random libraries. On
   fragment files the default mode was compared with MACS3.
 - The README's test command, from a clean clone at the tag, in each mode.
+- The source built with `-mfma`, with and without `-ffp-contract=off`: without
+  it the new test of the summits of zero slope fails, with it every test of
+  `tests/run_macs2.sh` passes and the binary holds no fused instruction.
 
 ## Published figures
 

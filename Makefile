@@ -45,6 +45,16 @@ OPENMP_CXXFLAGS ?= -fopenmp
 OPENMP_LDFLAGS ?= -fopenmp
 
 CXXFLAGS ?= -std=c++11 -Wall -Wextra -O3 $(OPENMP_CXXFLAGS) $(ARCH_CXXFLAGS)
+
+# No floating-point contraction. Where the processor has the instruction (always
+# on 64-bit ARM; on x86-64 with -mfma or -march=native) a compiler may fuse a
+# multiplication and an addition into one, which rounds once instead of twice.
+# With --call-summits in the default mode that changes the sign of a smoothed
+# slope that is exactly 0, and with it the place of the summit, by one base.
+# With contraction off every build writes the same files. The x86-64 build
+# above has no such instruction and is the same binary with and without the
+# flag. It is kept out of CXXFLAGS so that overriding CXXFLAGS does not drop it.
+FP_CXXFLAGS := -ffp-contract=off
 CPPFLAGS_LOCAL = -Iinclude
 DEPFLAGS = -MMD -MP
 LDFLAGS_LOCAL = -lhts -lm -lz -lpthread $(OPENMP_LDFLAGS)
@@ -117,10 +127,10 @@ $(CLI): $(CLI_OBJ) $(LIB) | $(BINDIR)
 	$(CXX) $(CXXFLAGS) $(CLI_OBJ) $(LIB) -o $@ $(LDFLAGS_LOCAL)
 
 $(CLI_OBJ): cli/rapidmacs.cc | $(OBJDIR)
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LOCAL) $(DEPFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(FP_CXXFLAGS) $(CPPFLAGS_LOCAL) $(DEPFLAGS) -c $< -o $@
 
 $(OBJDIR)/%.o: src/%.cc | $(OBJDIR)
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS_LOCAL) $(DEPFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(FP_CXXFLAGS) $(CPPFLAGS_LOCAL) $(DEPFLAGS) -c $< -o $@
 
 -include $(LIB_OBJS:.o=.d) $(CLI_OBJ:.o=.d)
 

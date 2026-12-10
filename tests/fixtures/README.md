@@ -173,7 +173,14 @@ rule of MACS2 and MACS3 through 3.0.4 keeps such a summit; the rule of MACS3
 `tests/run_macs2.sh` checks that `--macs3` writes the 40 rows of MACS3 `main`
 (1479c3c) with `paper/macs3-1479c3c-summit-slope.patch`
 (`tests/golden/macs2/symmetric_summits_fixed/`) and that the default mode writes
-80 rows:
+80 rows. It also checks the place of each summit in the default mode and with
+`--macs3-legacy-summits`, which compute the slope in floating point, against
+the files of RapidMACS's own x86-64 build
+(`tests/golden/macs2/symmetric_summits_x86_64_default/` and `..._legacy/`). These
+two references are not MACS's, whose files at such summits depend on the
+processor. A build whose compiler fuses a multiplication and an addition would
+place the summits one base away; the Makefile compiles with
+`-ffp-contract=off` so that no build does. The MACS3 command:
 
 ```sh
 macs3 callpeak -f BEDPE -t symmetric_summits.bedpe -g 1000000 -p 0.01 \

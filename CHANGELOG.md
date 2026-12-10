@@ -30,6 +30,17 @@ README's section on byte identity.
   that a rounding error hides. The default mode keeps these summits, as MACS2 does.
   `--macs3-legacy-summits` computes the slope in floating point, as 3.1.0 does.
   `paper/macs3-1479c3c-summit-slope.patch` is now the change of the slope alone.
+- The Makefile compiles with `-ffp-contract=off`. With `--call-summits`, the default mode
+  and `--macs3-legacy-summits` compute the smoothed slope in floating point. A build
+  whose compiler fused a multiplication and an addition (the compilers' default on
+  64-bit ARM, and on x86-64 with `-mfma` or `-march=native`) placed a summit whose slope
+  is exactly 0 one base from where the x86-64 release places it: 32 of the 80 summits
+  of the new test fixture, and 23 of 561,577 and 29 of 164,800 peaks on two whole
+  libraries. The releases tested (1.0.1, 1.1.1 to 1.1.3, 1.2.0 and 1.2.6) have this in
+  the mode that follows MACS2, and 1.2.0 and 1.2.6 also with `--macs3-legacy-summits`.
+  The x86-64 binary is the same with and without the flag, so its output is unchanged.
+  Measured on x86-64 by building with `-mfma`; not run on ARM. `make test` now compares
+  the place of these summits with the files of the x86-64 build.
 - `--reproducible-multifile`: with several BAMPE files, take the fragment length from
   the last treatment file, as MACS2 and MACS3 do. The default is unchanged (the mean
   over all the files). `--bam-treatment-mean macs3-last` is the older spelling.

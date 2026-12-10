@@ -10,6 +10,8 @@
 #     MACS3_FIXED=/path/to/patched/macs3
 # or, for the references of the patched MACS3 alone, with
 #   UPDATE_GOLDENS=fixed MACS3_FIXED=/path/to/patched/macs3
+# Two references are RapidMACS's own, from the x86-64 build
+# (symmetric_summits_x86_64_*); UPDATE_GOLDENS=build writes them again.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,6 +103,22 @@ for t in 1 8; do
   [[ "$(wc -l < sym.np)" == 40 && "$(wc -l < sym2.np)" == 80 ]] || fail "symmetric summits: $(wc -l < sym.np) rows with --macs3 and $(wc -l < sym2.np) by default, not 40 and 80"
 done
 echo "PASS: summits with a smoothed slope of exactly 0: --macs3 equals the patched MACS3 (40 rows), the default keeps all 80"
+# The default mode and --macs3-legacy-summits compute the slope in floating
+# point, where a slope of exactly 0 comes out as a rounding error whose sign
+# places the summit. A compiler that fuses a multiplication and an addition
+# rounds differently and moves such summits by one base; FP_CXXFLAGS in the
+# Makefile switches that off. The references are the files of the x86-64 build,
+# not of MACS, whose own files there depend on the processor: every build of
+# RapidMACS has to write them.
+for mode in default legacy; do
+  flag=(); [[ "${mode}" == legacy ]] && flag=(--macs3-legacy-summits)
+  "${CLI}" ${sym[@]+"${sym[@]}"} ${flag[@]+"${flag[@]}"} -n x --macs3-frag-narrowpeak symb.np --macs3-frag-summits symb.sm >log 2>&1 || fail "symmetric summits, ${mode}: exit $?"
+  ref="${GOLDEN}/symmetric_summits_x86_64_${mode}"
+  if [[ "${UPDATE_GOLDENS:-0}" == build ]]; then mkdir -p "${ref}"; cp symb.np "${ref}/x_peaks.narrowPeak"; cp symb.sm "${ref}/x_summits.bed"; fi
+  cmp symb.np "${ref}/x_peaks.narrowPeak" && cmp symb.sm "${ref}/x_summits.bed" ||
+    fail "symmetric summits, ${mode}: this build places summits of zero slope differently from the x86-64 build (a compiler that fuses multiplication and addition does; see FP_CXXFLAGS in the Makefile)"
+done
+echo "PASS: summits with a smoothed slope of exactly 0 are placed as by the x86-64 build (default mode and --macs3-legacy-summits)"
 # The older single-end path, the paths that also write bedGraphs, and no other
 # options: --macs3 --call-summits is the same rule everywhere.
 for rule in fixed 310; do

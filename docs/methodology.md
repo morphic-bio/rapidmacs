@@ -424,6 +424,18 @@ fragments, 598,655 of MACS3's 598,682 rows are equal (27 differ); RapidMACS
 writes 598,709 rows. This is not new: RapidMACS 1.1.3 and MACS3 3.0.3 have
 668,214 of 668,263 rows equal (49 differ).
 
+**Builds of RapidMACS.** The default mode and `--macs3-legacy-summits` compute
+the slope in floating point, so a slope of exactly 0 is a rounding error there
+too, and its sign places the summit. A compiler that fuses a multiplication and
+an addition into one instruction rounds differently. The Makefile compiles with
+`-ffp-contract=off` from v1.3.0 on, so that every build places these summits as
+the x86-64 build does; the x86-64 binary is the same with and without the flag.
+Built for x86-64 with `-mfma` and without the flag, the same source moves 32 of
+the 80 summits of the symmetric fixture by one base in the default mode, and
+with `--macs3-legacy-summits` it writes 54 rows where the release build writes
+62; with the flag it writes the files of the release build. `--macs3` computes
+the slope exactly and does not depend on this. Not run on ARM.
+
 To find out whether anything else differs, the exact signals RapidMACS uses were
 given to MACS3's own routines. Number of peaks on three chromosomes in which the
 two find different maxima:
