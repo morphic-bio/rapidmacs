@@ -662,9 +662,11 @@ int SmoothedDerivativeSign(double x) {
   return (rounded > 0.0) - (rounded < 0.0);
 }
 
-// rounded_weights: MACS's maxima as released. Otherwise the slope is computed
-// with integer weights, so that a slope of 0 is 0, and the signs + 0 - give one
-// maximum instead of two at neighbouring positions.
+// SignalProcessing.maxima of MACS. rounded_weights: the slope with MACS's
+// floating-point weights k/sum(k^2), so that a slope of exactly 0 comes out as a
+// rounding error of either sign. Otherwise the slope is computed with integer
+// weights and a slope of 0 is 0. The signs + 0 - then give two maxima at
+// neighbouring positions, as in MACS, and 3.1.0's peak-shape filter drops both.
 std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
                                        int32_t window_size, bool rounded_weights) {
   std::vector<int32_t> maxima;
@@ -719,7 +721,6 @@ std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
   }
   for (size_t i = 0; i + 1 < signs.size(); ++i) {
     if (static_cast<int>(signs[i + 1]) - static_cast<int>(signs[i]) > -1) continue;
-    if (!rounded_weights && i > 0 && signs[i - 1] > 0 && signs[i] == 0) continue;
     maxima.push_back(static_cast<int32_t>(i));
   }
   return maxima;

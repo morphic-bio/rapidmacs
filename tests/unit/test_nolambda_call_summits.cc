@@ -87,8 +87,8 @@ int main() {
   // Frozen subpeak cases. Here the smoothed slope is 0 at offset 106. MACS3
   // 3.1.0 marks 105 and 106, and neither passes the peak-shape filter, so the
   // summit is the midpoint of the 7-read plateau (offset 113) with and without
-  // --call-summits. The default marks the maximum once and calls 105, as 3.0.3
-  // did.
+  // --call-summits. The exact slope gives the same. The rules of MACS2 and of
+  // MACS3 through 3.0.4 keep the maximum and call 105.
   Macs3BdgTrack ppois;
   ppois.p = {1000, 1237, 2000};
   ppois.v = {0.f, 10.f, 0.f};
@@ -115,16 +115,25 @@ int main() {
       subpeaks.size() != 1 || subpeaks[0].summit != 1113) {
     Fail("MACS3 3.1.0's peak-shape filter was not reproduced");
   }
-  std::vector<Macs3FragNarrowPeakRow> fixed;
+  std::vector<Macs3FragNarrowPeakRow> exact;
   if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
-          "chr1", ppois, treat, lambda, 5.f, 150, 0, 0.0, &fixed,
+          "chr1", ppois, treat, lambda, 5.f, 150, 0, 0.0, &exact,
           &positions, true, nullptr, true) ||
-      fixed.size() != 1 || fixed[0].summit != 1105) {
-    Fail("a maximum with a smoothed slope of 0 was not marked once");
+      exact.size() != 1 || exact[0].summit != 1113) {
+    Fail("with the exact slope, a maximum with a smoothed slope of 0 was not dropped");
+  }
+  std::vector<Macs3FragNarrowPeakRow> macs2;
+  if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
+          "chr1", ppois, treat, lambda, 5.f, 150, 0, 0.0, &macs2,
+          &positions, true, nullptr, chromap::peaks::kMacs2Subpeaks) ||
+      macs2.size() != 1 || macs2[0].summit != 1105) {
+    Fail("MACS2's rules did not keep a maximum with a smoothed slope of 0");
   }
   // Two symmetric summits, at every fourth window width from 50 to 130 and at
-  // three heights: the slope is exactly 0 at 1100 and at 1300, so the default
-  // marks the last position of the rise. A rounding error would move the mark.
+  // three heights: the slope is exactly 0 at 1100 and at 1300. With the exact
+  // slope both are marked twice and dropped at every height, and the peak keeps
+  // its single summit. A rounding error keeps one or both at some heights.
+  // MACS2's rules keep both, within one position.
   for (int height : {30, 30000, 3000000}) {
     for (int width = 50; width <= 130; width += 4) {
       Macs3BdgTrack s2, t2, l2;
@@ -145,8 +154,16 @@ int main() {
       std::vector<Macs3FragNarrowPeakRow> both;
       if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
               "chr1", s2, t2, l2, 5.f, width, 0, 0.0, &both, &t2.p, true, nullptr, true) ||
-          both.size() != 2 || both[0].summit != 1099 || both[1].summit != 1299) {
-        Fail("a symmetric summit was lost or moved");
+          both.size() != 1 || both[0].summit != 1100) {
+        Fail("with the exact slope, a symmetric summit was kept at some height or width");
+      }
+      both.clear();
+      if (!chromap::peaks::CollectMacs3FragNarrowPeakRowsFromTracks(
+              "chr1", s2, t2, l2, 5.f, width, 0, 0.0, &both, &t2.p, true, nullptr,
+              chromap::peaks::kMacs2Subpeaks) ||
+          both.size() != 2 || both[0].summit < 1099 || both[0].summit > 1100 ||
+          both[1].summit < 1299 || both[1].summit > 1300) {
+        Fail("MACS2's rules lost or moved a symmetric summit");
       }
     }
   }

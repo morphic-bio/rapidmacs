@@ -5,8 +5,11 @@ two choices. By default the peak and summit files are again those of MACS2
 2.2.9.1 and MACS3 v3.0.3, as in v1.1.4 and earlier. `--macs3` gives those of
 MACS3 v3.1.0, which was the default of v1.2.0 to v1.2.6.
 
-No computation changes on input that v1.2.6 read. Each mode writes what v1.2.6
-wrote under its old flags:
+One computation changes on input that v1.2.6 read: with `--macs3
+--call-summits`, a summit whose smoothed slope is exactly 0 is now dropped, as
+the rule of MACS3 v3.0.5 and later drops it
+([below](#summits-where-the-smoothed-slope-is-exactly-0)). Otherwise each mode
+writes what v1.2.6 wrote under its old flags:
 
 | Input | Default = v1.2.6 with | `--macs3` = v1.2.6 with |
 |---|---|---|
@@ -22,7 +25,10 @@ MACS's file.
 
 To keep the output of a v1.2.x command, add `--macs3`. Commands that already
 pass `--macs2`, `--macs3-frag-summit-parity` or `--macs3-legacy-summits` write
-what they wrote before.
+what they wrote before. The exception is `--call-summits` without `--macs2` or
+`--macs3-legacy-summits`: no option of v1.3.0 keeps the summits of zero slope
+together with the other subpeak rules of MACS3 v3.1.0, as v1.2.0 to v1.2.6 did
+by default.
 
 A command with no mode flag writes different files in v1.3.0 in three cases:
 
@@ -31,7 +37,7 @@ A command with no mode flag writes different files in v1.3.0 in three cases:
   MACS3's (2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017). A size given
   as a number is used as given in both modes.
 - **`--call-summits`.** The subpeaks are those of MACS2 and MACS3 v3.0.3, where
-  they were those of MACS3 v3.1.0 with one apparent error corrected. The subpeak
+  they were those of MACS3 v3.1.0 with the summits of zero slope kept. The subpeak
   code of MACS2 and MACS3 through v3.0.4 has five errors that MACS3 corrected in
   v3.0.5
   ([methodology](methodology.md), section 8.1). Byte identity with those
@@ -66,6 +72,41 @@ Each run reports its mode and its effective genome size on stderr.
   spelling and still works.
 - `--SPMR`, new: with `-B`, both tracks give signal per million reads, as in
   MACS. Earlier releases refused the option.
+
+## Summits where the smoothed slope is exactly 0
+
+With `--call-summits`, MACS marks a maximum where the sign of the smoothed slope
+falls. At a summit whose slope is exactly 0 the signs are `+ 0 -`, and two
+neighbouring positions are marked. MACS2 and MACS3 through v3.0.4 keep such a
+summit. The rule of MACS3 v3.0.5 and later drops both marks, and the summit is
+not reported. MACS3 computes the slope with coefficients that carry rounding
+errors, so a slope of exactly 0 can come out as a small number of either sign,
+and the summit is then kept. Which of these summits MACS3 reports therefore
+depends on the processor.
+
+RapidMACS v1.2.0 to v1.2.6 computed the slope exactly and kept every such
+summit. v1.3.0 separates the two things. Whether such a summit is reported is
+the rule of the MACS version that the mode names: the default mode keeps it, as
+MACS2 does, and `--macs3` drops it, as the rule of MACS3 v3.1.0 does. How the
+slope is computed does not follow MACS3: `--macs3` computes it exactly, so every
+such summit is dropped, on every machine. `--macs3-legacy-summits` computes it
+in floating point, as v3.1.0 does.
+
+On an input of 40 peaks with two symmetric summits each, MACS2, MACS3 v3.0.3 and
+the default mode report all 80 summits. MACS3 v3.1.0 reports 55, 52 or 40,
+depending on the processor. `--macs3` reports 40, one for each peak.
+
+[`paper/macs3-1479c3c-summit-slope.patch`](../paper/macs3-1479c3c-summit-slope.patch)
+computes the slope exactly in MACS3 (`main` at 1479c3c) and changes nothing
+else. MACS3 then writes the same file with the kernels of four processors, and
+`--macs3` is byte-identical to it on every input compared: 220 generated inputs
+of three formats, the test fixtures, the ArchR and pycisTopic commands on
+100,000 read pairs, and six commands on chr1 to chr3 of a PBMC multiome sample
+(1,052,507 rows). Against MACS3 v3.1.0 as released, run on the same machine,
+`--macs3` writes the same files on the fixtures and on the ArchR and pycisTopic
+commands on 100,000 read pairs; on chr1 to chr3 it differs in 2 to 18 peaks of
+each command (7 of 550,639 for the ArchR command), and the intervals are the
+same.
 
 ## Signal per million reads
 

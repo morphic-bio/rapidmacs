@@ -353,8 +353,8 @@ in that code:
 5. a maximum in a gap below the cutoff was given to the first piece of the peak.
 
 By default RapidMACS follows MACS2 2.2.9.1 and MACS3 through 3.0.4 (`--macs2`). With
-`--macs3` it follows 3.1.0 with one apparent error corrected (below), and with
-`--macs3-legacy-summits` 3.1.0 itself. For fragment files without a control the mode also
+`--macs3` it follows 3.1.0, with the smoothed slope computed exactly (below); with
+`--macs3-legacy-summits` the slope is computed in floating point, as in 3.1.0. For fragment files without a control the mode also
 selects the summit rule, which MACS3 applies when no maximum survives. A fragment file
 with a control follows 3.1.0 in both modes.
 Peak intervals are the same in both sets. On three human chromosomes (11.9
@@ -380,31 +380,49 @@ different files when OpenBLAS is told to use the kernels of another processor
 those of Sandybridge and Prescott. MACS2 2.2.9.1, 3.0.3, 3.0.4 and 3.0.5 do so too,
 on a small input.
 
-**Summits that 3.0.5 and later lose.** `maxima` marks every fall of the sign by
-one or more. At a summit whose smoothed slope is exactly 0 the signs are `+ 0 -`,
-so two neighbouring positions are marked. `enforce_peakyness` takes the
-threshold of both from the minimum between them, which is the summit itself, and
-rejects both. Through 3.0.4 the summit survived, because its region was not
-clipped on the left (2 above). Since 3.0.5 it is lost, unless a rounding error
-hides the 0. The summit of a peak that loses all its marks comes from the rule
-without subpeaks. Of 80 symmetric summits, MACS2 2.2.9.1, 3.0.3 and 3.0.4 report
-80, and 3.0.5, 3.1.0 and `main` report 55, 52 or 40, depending on the processor.
+**Summits where the smoothed slope is exactly 0.** `maxima` marks every fall of
+the sign by one or more. At a summit whose smoothed slope is exactly 0 the signs
+are `+ 0 -`, so two neighbouring positions are marked. `enforce_peakyness` takes
+the threshold of both from the minimum between them, which is the summit itself,
+and rejects both. Through 3.0.4 the summit survived, because its region was not
+clipped on the left (2 above). From 3.0.5 on the rule drops it. The summit of a
+peak that loses all its marks comes from the rule without subpeaks. Whether such
+a summit is reported is the rule of the MACS version. Whether a slope is 0 is a
+calculation, and there MACS3 depends on rounding errors: a slope of exactly 0
+can come out as a small number of either sign, and the summit is then kept. Of
+80 symmetric summits in 40 peaks, MACS2 2.2.9.1, 3.0.3 and 3.0.4 report 80, and
+3.0.5, 3.1.0 and `main` report 55, 52 or 40, depending on the processor.
 
 **What RapidMACS does with `--macs3`.** It computes the slope with the integer
 weights k (the coefficients are k / sum(k²)), so that the sum over a pileup is
-exact and a slope of 0 is 0 on every machine, and it marks `+ 0 -` once. Nothing
-else differs from 3.1.0. `paper/macs3-1479c3c-summit-slope.patch` makes the same
-change in MACS3 (`main` at 1479c3c): its output is then the same with the kernels
-of four processors, and RapidMACS's output with `--macs3` is byte-identical to it on
-every input compared (220 generated inputs of three formats, the fixtures of all
-formats, the workflow commands, and chr1 to chr3 of a PBMC multiome sample).
+exact and a slope of 0 is 0 on every machine. Nothing else differs from 3.1.0:
+the signs `+ 0 -` are marked twice and both marks are dropped, so every such
+summit is dropped, on every machine. Of the 80 symmetric summits it reports 40,
+one for each peak. RapidMACS 1.2.0 to 1.2.6 marked `+ 0 -` once and kept these
+summits; 1.3.0 leaves the rule to the MACS version that the mode names, and the
+default mode keeps them, as MACS2 does.
+`paper/macs3-1479c3c-summit-slope.patch` computes the slope with the same
+weights in MACS3 (`main` at 1479c3c) and changes nothing else: its output is then
+the same with the kernels of four processors, and RapidMACS's output with
+`--macs3` is byte-identical to it on every input compared (220 generated inputs
+of three formats, the fixtures of all formats, the ArchR and pycisTopic commands
+on 100,000 read pairs, and six commands on chr1 to chr3 of a PBMC multiome
+sample, 1,052,507 rows).
 
-**What `--macs3-legacy-summits` can and cannot match.** It writes the subpeaks of
-3.1.0 as released. RapidMACS computes the coefficients directly and is
-deterministic, so it cannot match every installation of MACS there. For the
-ArchR command on the 11.9 million fragments, 598,655 of MACS3's 598,682 rows
-are equal (27 differ); RapidMACS writes 598,709 rows. This is not new: RapidMACS
-1.1.3 and MACS3 3.0.3 have 668,214 of 668,263 rows equal (49 differ).
+**`--macs3` against 3.1.0 as released.** The two differ only where the exact
+slope is 0 and 3.1.0's rounding error is not. On the fixtures and on the ArchR
+and pycisTopic commands on 100,000 read pairs the files are the same (12,900 and
+9,164 rows). On the 11.9 million fragments of chr1 to chr3, with 3.1.0 run on the
+machine of these tests, 7 of the 550,639 peaks of the ArchR command and 18 of
+the 331,192 of the pycisTopic command differ.
+
+**What `--macs3-legacy-summits` can and cannot match.** It computes the slope in
+floating point, with the coefficients k / sum(k²), as 3.1.0 does. RapidMACS
+computes those coefficients directly and is deterministic, so it cannot match
+every installation of MACS there. For the ArchR command on the 11.9 million
+fragments, 598,655 of MACS3's 598,682 rows are equal (27 differ); RapidMACS
+writes 598,709 rows. This is not new: RapidMACS 1.1.3 and MACS3 3.0.3 have
+668,214 of 668,263 rows equal (49 differ).
 
 To find out whether anything else differs, the exact signals RapidMACS uses were
 given to MACS3's own routines. Number of peaks on three chromosomes in which the

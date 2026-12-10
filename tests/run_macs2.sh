@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # The default, --macs2 and --macs-version 3.0.3: the subpeaks and genome-size
-# names of MACS2 2.2.9.1; --macs3: the subpeaks of MACS3 3.1.0 with one error
-# corrected, and of --macs3-legacy-summits; and the length options, by
-# RapidMACS's and MACS's names, for every format. The references are MACS2's,
-# MACS3 3.1.0's, and for the default subpeaks those of MACS3 main (1479c3c) with
+# names of MACS2 2.2.9.1; --macs3: the subpeaks of MACS3 3.1.0 with the smoothed
+# slope computed exactly, and with --macs3-legacy-summits in floating point as
+# 3.1.0 computes it; and the length options, by RapidMACS's and MACS's names,
+# for every format. The references are MACS2's, MACS3 3.1.0's, and for the
+# subpeaks of --macs3 those of MACS3 main (1479c3c) with
 # paper/macs3-1479c3c-summit-slope.patch. Regenerate them with
 #   UPDATE_GOLDENS=1 MACS2=/path/to/macs2-2.2.9.1 MACS3_310=/path/to/macs3-3.1.0 \
 #     MACS3_FIXED=/path/to/patched/macs3
+# or, for the references of the patched MACS3 alone, with
+#   UPDATE_GOLDENS=fixed MACS3_FIXED=/path/to/patched/macs3
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,16 +37,16 @@ check_case() {
   args=(-f "${fmt}" -t "t.${x}"); [[ "${ctl}" == c ]] && args+=(-c "c.${x}")
   [[ "${fmt}" == BED || "${fmt}" == BAM ]] && args+=(--nomodel --extsize 200)
   # A reference of MACS2 is the default, and each name of that mode must give
-  # it. A reference of MACS3 3.1.0, as released or corrected, needs --macs3
+  # it. A reference of MACS3 3.1.0, as released or patched, needs --macs3
   # (--macs3-legacy-summits implies it).
   local modes=("${extra}") mode
   case "${ref}" in
     MACS2) modes=("" "--macs2" "--macs-version 3.0.3" "--macs-version 2.2.9.1") ;;
     *) [[ "${extra}" == *--macs3* ]] || modes=("${extra} --macs3") ;;
   esac
-  if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
-    local program="${MACS2}"
-    case "${ref}" in 3.1.0) program="${MACS3_310}" ;; fixed) program="${MACS3_FIXED}" ;; esac
+  if [[ "${UPDATE_GOLDENS:-0}" == 1 || "${UPDATE_GOLDENS:-0}:${ref}" == fixed:fixed ]]; then
+    local program="${MACS2:-}"
+    case "${ref}" in 3.1.0) program="${MACS3_310}" ;; fixed) program="${MACS3_FIXED:?}" ;; esac
     "${program}" callpeak ${args[@]+"${args[@]}"} "$@" -n x --outdir "ref_${name}" >ref.log 2>&1 || fail "reference for ${name}"
     mkdir -p "${GOLDEN}/${name}"; cp "ref_${name}"/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/${name}/"
   fi
@@ -67,9 +70,8 @@ check_case BED_archr MACS2 BED t --macs2 -- -g hs -q 0.1 --keep-dup all --call-s
 check_case BEDPE_pycistopic MACS2 BEDPE t --macs2 -- -g hs -q 0.05 --keep-dup all --call-summits --nolambda
 check_case BEDPE_many_subpeaks MACS2 BEDPE t --macs2 -- -g 12000000 -p 0.05 --keep-dup all --call-summits --nolambda --min-length 200 --max-gap 150
 for g in hs mm ce dm; do check_case "BEDPE_g_${g}" MACS2 BEDPE c --macs2 -- -g "${g}" -p 0.01 --keep-dup 1; done
-# With --macs3 the subpeaks follow 3.1.0, with one error corrected unless
-# --macs3-legacy-summits is given. Every format has a case that separates the
-# three sets.
+# With --macs3 the subpeaks follow 3.1.0, with the smoothed slope computed
+# exactly unless --macs3-legacy-summits is given. Every format has a case.
 for spec in "BAMPE t -g hs -q 0.05 --min-length 100" "BEDPE t -g hs -q 0.05" "BEDPE c -g hs -q 0.05" "BED t -g hs -q 0.05" \
             "BED c -g hs -p 0.05 --min-length 150 --max-gap 75" "BAM t -g hs -p 0.05" "BAM c -g hs -p 0.05"; do
   read -r fmt ctl shared <<<"${spec}"; name="${fmt}_${ctl}"
@@ -77,13 +79,30 @@ for spec in "BAMPE t -g hs -q 0.05 --min-length 100" "BEDPE t -g hs -q 0.05" "BE
   check_case "${name}_summits_310" 3.1.0 "${fmt}" "${ctl}" --macs3-legacy-summits -- ${shared} --keep-dup all --call-summits
   # shellcheck disable=SC2086
   check_case "${name}_summits_fixed" fixed "${fmt}" "${ctl}" "" -- ${shared} --keep-dup all --call-summits
-  ! cmp -s "${GOLDEN}/${name}_summits_310/x_summits.bed" "${GOLDEN}/${name}_summits_fixed/x_summits.bed" ||
-    fail "${name}: the default and --macs3-legacy-summits are not separated"
 done
 check_case BEDPE_default_subpeaks 3.1.0 BEDPE c --macs3-legacy-summits -- -g hs -q 0.05 --keep-dup all --call-summits
 ! cmp -s "${GOLDEN}/BEDPE_default_subpeaks/x_summits.bed" "${GOLDEN}/BEDPE_c_subpeaks/x_summits.bed" || fail "the two versions are not separated"
+# Forty islands with two symmetric summits each. At each of the 80 summits the
+# smoothed slope is exactly 0. MACS3's rule drops such a summit, and with the
+# slope computed exactly every one is dropped on every machine: --macs3 writes
+# the 40 rows of the patched MACS3. MACS2's rule keeps them: the default writes
+# 80 rows.
+zcat "${FIX}/symmetric_summits.bedpe.gz" > s.bedpe
+sym=(-f BEDPE -t s.bedpe -g 1000000 -p 0.01 --min-length 50 --max-gap 100 --keep-dup all --nolambda --call-summits)
+if [[ "${UPDATE_GOLDENS:-0}" == 1 || "${UPDATE_GOLDENS:-0}" == fixed ]]; then
+  "${MACS3_FIXED:?}" callpeak ${sym[@]+"${sym[@]}"} -n x --outdir ref_sym >ref.log 2>&1 || fail "reference for the symmetric summits"
+  mkdir -p "${GOLDEN}/symmetric_summits_fixed"; cp ref_sym/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/symmetric_summits_fixed/"
+fi
+for t in 1 8; do
+  "${CLI}" ${sym[@]+"${sym[@]}"} --macs3 -n x --macs3-frag-narrowpeak sym.np --macs3-frag-summits sym.sm --peak-caller-threads "${t}" >log 2>&1 || fail "symmetric summits: exit $?"
+  cmp sym.np "${GOLDEN}/symmetric_summits_fixed/x_peaks.narrowPeak" && cmp sym.sm "${GOLDEN}/symmetric_summits_fixed/x_summits.bed" ||
+    fail "symmetric summits: --macs3 differs from the patched MACS3 at ${t} threads"
+  "${CLI}" ${sym[@]+"${sym[@]}"} -n x --macs3-frag-narrowpeak sym2.np --macs3-frag-summits sym2.sm --peak-caller-threads "${t}" >log 2>&1 || fail "symmetric summits, default: exit $?"
+  [[ "$(wc -l < sym.np)" == 40 && "$(wc -l < sym2.np)" == 80 ]] || fail "symmetric summits: $(wc -l < sym.np) rows with --macs3 and $(wc -l < sym2.np) by default, not 40 and 80"
+done
+echo "PASS: summits with a smoothed slope of exactly 0: --macs3 equals the patched MACS3 (40 rows), the default keeps all 80"
 # The older single-end path, the paths that also write bedGraphs, and no other
-# options: --macs3 --call-summits is the corrected rule everywhere.
+# options: --macs3 --call-summits is the same rule everywhere.
 for rule in fixed 310; do
   flag=(--macs3); [[ "${rule}" == 310 ]] && flag=(--macs3-legacy-summits)
   "${CLI}" --macs-bed-input t.bed --macs-input-format BED --macs-bed-load-sort --nomodel --extsize 200 --keep-dup all --qvalue 0.05 \

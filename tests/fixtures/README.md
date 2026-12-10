@@ -164,6 +164,22 @@ macs3 callpeak -f FRAG -t summit_plateau_boundary.fragments.tsv -g 1185001 \
 `tests/unit/test_summit_plateau_boundary.cc` compares the library's output
 under the 3.0.5+ summit rule with those files.
 
+## Symmetric summits: `symmetric_summits.bedpe.gz`
+
+Forty islands of nested fragments on `chr1`, each with two symmetric summits. At
+each of the 80 summits the smoothed slope of `--call-summits` is exactly 0. The
+rule of MACS2 and MACS3 through 3.0.4 keeps such a summit; the rule of MACS3
+3.0.5 and later drops it, unless a rounding error hides the 0.
+`tests/run_macs2.sh` checks that `--macs3` writes the 40 rows of MACS3 `main`
+(1479c3c) with `paper/macs3-1479c3c-summit-slope.patch`
+(`tests/golden/macs2/symmetric_summits_fixed/`) and that the default mode writes
+80 rows:
+
+```sh
+macs3 callpeak -f BEDPE -t symmetric_summits.bedpe -g 1000000 -p 0.01 \
+  --min-length 50 --max-gap 100 --keep-dup all --nolambda --call-summits -n x
+```
+
 ## First lines of `--SPMR` tracks: `spmr_first_line_*`
 
 Four made-up libraries, not real data: `spmr_first_line_pe_t.bedpe` and

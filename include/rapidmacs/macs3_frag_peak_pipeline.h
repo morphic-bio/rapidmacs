@@ -51,12 +51,12 @@ struct Macs3FragPeakPipelineParams {
   // genome-wide background lambda.
   bool no_lambda = false;
   // Resolve multiple summits within a peak using the smoothed-signal subpeak
-  // algorithm of MACS3 3.1.0, with its handling of a slope of 0 corrected (see
+  // algorithm of MACS3 3.1.0, with the smoothed slope computed exactly (see
   // SubpeakRule). False preserves the established single-summit output.
   bool call_summits = false;
   // With call_summits: the subpeaks of MACS2 2.2.9.1 (and MACS3 through 3.0.4).
   bool macs2_subpeaks = false;
-  // With call_summits: as MACS3 3.0.5 to 3.1.0, without that correction.
+  // With call_summits: the slope in floating point, as MACS3 3.0.5 to 3.1.0.
   bool macs310_subpeaks = false;
   double score_pseudocount = 0.0;
   // MACS3 callpeak applies PeakIO.filter_fc after region/summit calling.

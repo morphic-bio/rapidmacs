@@ -43,12 +43,14 @@ bool RunMacs3StyleBdgPeakCallFromBedGraph(const std::string& path_bdg,
                                           int32_t max_gap);
 
 // How a peak is divided into subpeaks (--call-summits). MACS2 2.2.9.1 and MACS3
-// through 3.0.4 have one set of rules, MACS3 3.0.5 and 3.1.0 another. The
-// default is the rules of 3.1.0 with one error corrected: 3.1.0 marks a summit
-// whose smoothed slope is 0 twice and then drops both marks, and whether a slope
-// is 0 depends there on rounding errors (docs/methodology.md, section 8.1).
-// kMacs310Subpeaks keeps that. An int parameter takes these, so `true` is the
-// default.
+// through 3.0.4 have one set of rules, MACS3 3.0.5 and 3.1.0 another.
+// kMacs3Subpeaks is the rules of 3.1.0 with the smoothed slope computed exactly.
+// 3.1.0 marks a summit whose smoothed slope is 0 twice and then drops both
+// marks, and whether a slope is 0 depends there on rounding errors
+// (docs/methodology.md, section 8.1); with the exact slope every such summit is
+// dropped, on every machine. kMacs310Subpeaks computes the slope in floating
+// point as 3.1.0 does. An int parameter takes these, so `true` is
+// kMacs3Subpeaks.
 enum { kNoSubpeaks = 0, kMacs3Subpeaks = 1, kMacs2Subpeaks = 2, kMacs310Subpeaks = 3 };
 inline int SubpeakRule(bool call_summits, bool macs2, bool macs310) {
   return !call_summits ? kNoSubpeaks

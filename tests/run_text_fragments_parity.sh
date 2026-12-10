@@ -11,6 +11,8 @@
 # summit. Regenerate the references with
 #   UPDATE_GOLDENS=1 MACS3=/path/to/macs3-3.0.3 MACS3_310=/path/to/macs3-3.1.0 \
 #     MACS3_FIXED=/path/to/macs3-main-with-paper/macs3-1479c3c-summit-slope.patch
+# or, for the references of the patched MACS3 alone, with
+#   UPDATE_GOLDENS=fixed MACS3_FIXED=/path/to/that/macs3
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,11 +67,11 @@ check_case() {
          for i in "${!rargs[@]}"; do [[ "${rargs[i]}" == hs ]] && rargs[i]=2913022398; done
        fi ;;
   esac
-  if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+  if [[ "${UPDATE_GOLDENS:-0}" == 1 || "${UPDATE_GOLDENS:-0}:${version}" == fixed:fixed ]]; then
     local v
     local versions=(3.0.3 3.1.0); [[ "${version}" == fixed ]] && versions=(fixed)
     for v in ${versions[@]+"${versions[@]}"}; do
-      local bin="${MACS3}"
+      local bin="${MACS3:-}"
       case "${v}" in 3.1.0) bin="${MACS3_310}" ;; fixed) bin="${MACS3_FIXED:?}" ;; esac
       [[ "${ctl}" == - ]] || cargs=(-c "${WORK}/c.${ext}")
       # MACS3 3.0.3 leaves a file (tmp_b_c.txt) in the working directory.
@@ -186,9 +188,9 @@ CUT="-p 0.01" check_case frag_t_sub_303 3.0.3 frag - def -g 4000000 --call-summi
 # without --call-summits: MACS2 does not read it, and 3.0.3 differs.
 BOTH_MODES=1 check_case frag_tc_low 3.1.0 frag c def -g 1500000
 BOTH_MODES=1 check_case frag_tc_sub_fixed fixed frag c def -g hs --call-summits
-# --call-summits follows 3.1.0 for every format, with one error corrected unless
-# --macs3-legacy-summits is given; 3.0.3 differs on each of these. For fragment
-# files without a control it decides the summit rule alone.
+# --call-summits follows 3.1.0 for every format, with the smoothed slope computed
+# exactly unless --macs3-legacy-summits is given; 3.0.3 differs on each of these.
+# For fragment files without a control it decides the summit rule alone.
 for rule in 3.1.0 fixed; do
   suffix=""; RAPID=--macs3-legacy-summits; [[ "${rule}" == fixed ]] && { suffix=_fixed; RAPID=""; }
   export RAPID
@@ -201,10 +203,6 @@ for rule in 3.1.0 fixed; do
   done
 done
 unset RAPID
-for name in frag_t_sub bedpe_t_sub_nl; do
-  ! cmp -s "${GOLDEN}/${name}/x_summits.bed" "${GOLDEN}/${name}_fixed/x_summits.bed" ||
-    fail "${name} does not separate the default from --macs3-legacy-summits"
-done
 # The two summit rules of fragment files differ on this input, and fragment
 # files with a control differ between the two MACS3 versions.
 ! cmp -s "${GOLDEN}/frag_t_low_303/x_summits.bed" "${GOLDEN}/frag_t_low_310/x_summits.bed" ||

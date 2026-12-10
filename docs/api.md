@@ -106,7 +106,7 @@ mean to. The library has no modes: the command line sets these fields from
 | `keep_duplicates_all` | `false` | selects MACS3's parser-time float division for PE `--keep-dup all` control-depth scaling |
 | `scale_to_large` | `false` | depth target |
 | `no_lambda` | `false` | genome-wide background only |
-| `call_summits` | `false` | subpeak algorithm of MACS3 3.1.0 with one error corrected ([methodology](methodology.md), 8.1); `macs310_subpeaks` leaves the correction out, `macs2_subpeaks` gives MACS2's, which is what the command line asks for unless `--macs3` is given; with a fragment file and no control, set `byte_parity_summits` to `false` for the subpeaks of 3.1.0 and leave it `true` with `macs2_subpeaks` |
+| `call_summits` | `false` | subpeak algorithm of MACS3 3.1.0 with the smoothed slope computed exactly ([methodology](methodology.md), 8.1); `macs310_subpeaks` computes it in floating point as 3.1.0 does, `macs2_subpeaks` gives MACS2's, which is what the command line asks for unless `--macs3` is given; with a fragment file and no control, set `byte_parity_summits` to `false` for the subpeaks of 3.1.0 and leave it `true` with `macs2_subpeaks` |
 | `peak_caller_threads` | `1` | chromosome-level concurrency |
 | `name_prefix` | empty | peaks named `<prefix>_peak_<N>`; otherwise `peak_<N>` |
 | `byte_parity_summits` | `true` | fragment files without a control: the summit rule of MACS3 3.0.4 and earlier (its per-event `pos_array` tie-break); `false` gives that of 3.0.5 and later, which the command line selects with `--macs3` |

@@ -37,9 +37,10 @@ does not. The
 [v1.1.0 release notes](docs/RELEASE_NOTES_v1.1.0.md) describe it, and it is
 reported to the MACS3 project as
 [issue 834](https://github.com/macs3-project/MACS/issues/834). With
-`--call-summits`, MACS3 v3.0.5 and later lose some summits, which `--macs3` keeps
-unless `--macs3-legacy-summits` is given (see the
-[v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md)). With `--nolambda` and
+`--call-summits`, the subpeaks of MACS3 v3.0.5 and later depend on the processor
+where the smoothed slope is exactly 0; `--macs3` computes the slope exactly and
+writes one file on every machine (see the
+[v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md)). With `--nolambda` and
 `-q`, and for fragment files with fragments near the start of a chromosome, the
 q-values and peaks can also differ. [Byte identity](#byte-identity) lists these
 cases.
@@ -211,7 +212,7 @@ reports its mode and its effective genome size on stderr.
 | BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
-| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | MACS3 v3.1.0 with `--macs3-legacy-summits`; without it, v3.1.0 with one apparent error corrected |
+| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed exactly; with `--macs3-legacy-summits`, in floating point as v3.1.0 computes it |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 | The values of `-B --SPMR` tracks | MACS2 2.2.9.1; on fragment files MACS3's | MACS3 v3.0.3 and v3.1.0, which write the same values |
@@ -260,7 +261,14 @@ its smoothing coefficients carry rounding errors that depend on the processor,
 so the same MACS can write different files on different machines. RapidMACS
 writes the same file on all of them. Identity with a released MACS under this
 option is therefore stated for the inputs and machine tested
-([methodology](docs/methodology.md), section 8.1). In v1.2.0, where the default
+([methodology](docs/methodology.md), section 8.1). A summit whose smoothed slope
+is exactly 0 is kept by the rules of MACS2 and MACS3 through v3.0.4 and dropped
+by the rule of v3.0.5 and later. In MACS3 a rounding error decides whether a
+slope is 0, so which of these summits it drops depends on the processor. The
+default mode keeps them, as MACS2 does. `--macs3` computes the slope exactly and
+drops every one of them, on every machine. `--macs3-legacy-summits` computes it
+in floating point, as v3.1.0 does, and equals v3.1.0 where the rounding agrees.
+In v1.2.0, where the default
 mode was the option `--macs2`, it was checked against MACS2 2.2.9.1 on 504 calls
 of BAMPE, BEDPE, BED and BAM input, with and without a control: peaks and
 summits were identical in all.
@@ -286,6 +294,10 @@ mode.
 - Fragment files with fragments within a background window of the start of a
   chromosome. MACS3 does not clip the windows there and can write a negative
   start or `nan`; RapidMACS clips them at 0.
+- `--call-summits` with `--macs3`, at a summit whose smoothed slope is exactly
+  0. MACS3 v3.0.5 and later keep or drop the summit by a rounding error that
+  depends on the processor, an apparent error; RapidMACS computes the slope
+  exactly and drops it, as the rule of those versions does with a slope of 0.
 - BEDPE with six mate columns. MACS takes columns 2 and 3 as the fragment,
   RapidMACS the span of both mates.
 
@@ -539,12 +551,10 @@ produced were checked against their exact command lines: Signac, ArchR (BED,
 three run `macs2` by default and can be pointed at `macs3`. On the full PBMC
 100K workflow input, RapidMACS reproduces the narrowPeak and summit files byte
 for byte. By default they are those of MACS2 2.2.9.1, which MACS3 v3.0.3 and
-v3.0.4 also write on these commands given the same genome size. With `--macs3-legacy-summits` they are
+v3.0.4 also write on these commands given the same genome size. With `--macs3` they are
 those of MACS3 v3.1.0 for ArchR (12,900 rows) and pycisTopic (9,164 rows),
 whose commands use `--call-summits`; the Signac command does not, and every
-version writes the same files for it. With `--macs3` alone, `--call-summits`
-corrects an apparent error of v3.0.5 and later, which lose some summits: 178 and
-205 of those rows move. MACS2 and MACS3 through v3.0.4 have five errors in their
+version writes the same files for it. MACS2 and MACS3 through v3.0.4 have five errors in their
 subpeak code, corrected in v3.0.5; see
 [methodology](docs/methodology.md), section 8.1, for what "byte for byte" can
 mean for that option.

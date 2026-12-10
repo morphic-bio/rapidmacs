@@ -223,6 +223,13 @@ pycisTopic, with `--macs3-legacy-summits` those marked B. By default it writes
 those of 3.1.0 with the correction above.
 
 From RapidMACS 1.3.0 the files marked A are the default (`--macs2` names the
-default mode), `--macs3` gives those of 3.1.0 with the correction, and
-`--macs3-legacy-summits` those marked B. No computation changed; the commands of
-`scripts/run_workflow_tool_audit.sh` already pass `--macs2`.
+default mode); the commands of `scripts/run_workflow_tool_audit.sh` already pass
+`--macs2`. `--macs3` computes the smoothed slope exactly and otherwise follows
+3.1.0, whose rule drops a summit where that slope is exactly 0. On this input it
+writes the files marked B, as `--macs3-legacy-summits` does. Checked on
+2026-12-10: MACS3 3.1.0, MACS3 1479c3c with
+`paper/macs3-1479c3c-summit-slope.patch` and both options give the MD5 sums of
+the first table of Phase 5. Until 1.3.0 that patch file also marked a summit of
+zero slope once, which kept it; it now holds the change of the slope alone. The
+files of the second table of Phase 5, the default of 1.2.0 to 1.2.6, are
+written by no option of 1.3.0.

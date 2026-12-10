@@ -4,7 +4,8 @@
 
 **The default changes.** By default the output is again that of MACS2 2.2.9.1 and
 MACS3 3.0.3, as in 1.1.x and earlier; `--macs3` gives that of MACS3 3.1.0, the default
-of 1.2.0 to 1.2.6. No computation changes on input that 1.2.6 read: each mode writes
+of 1.2.0 to 1.2.6. One computation changes on input that 1.2.6 read (`--macs3
+--call-summits`, below); otherwise each mode writes
 what 1.2.6 wrote under its old flags. See the [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) and the
 README's section on byte identity.
 
@@ -23,6 +24,12 @@ README's section on byte identity.
   gives the subpeaks of MACS3 3.0.3 by default. With a control it follows MACS3 3.1.0
   in both modes, with `--call-summits` too.
 - `--macs3-legacy-summits` implies `--macs3`.
+- `--macs3 --call-summits` drops a summit whose smoothed slope is exactly 0, as the rule
+  of MACS3 3.0.5 and later does; 1.2.0 to 1.2.6 kept it. The slope is still computed
+  exactly, so every such summit is dropped on every machine, where MACS3 keeps those
+  that a rounding error hides. The default mode keeps these summits, as MACS2 does.
+  `--macs3-legacy-summits` computes the slope in floating point, as 3.1.0 does.
+  `paper/macs3-1479c3c-summit-slope.patch` is now the change of the slope alone.
 - `--reproducible-multifile`: with several BAMPE files, take the fragment length from
   the last treatment file, as MACS2 and MACS3 do. The default is unchanged (the mean
   over all the files). `--bam-treatment-mean macs3-last` is the older spelling.
