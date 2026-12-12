@@ -48,11 +48,15 @@ check_case() {
   local name=$1 version=$2 ext=$3 ctl=$4 opt=$5; shift 5
   local fmt; fmt="$(printf %s "${ext}" | tr a-z A-Z)"; local extra=() macs=() rapid=() cargs=()
   [[ "${ext}" == wfrag ]] && fmt=FRAG
+  # The fragment-file references were made with a minimum length of 200 and a gap of 30,
+  # RapidMACS's default through 1.2.6. Both programs are given them; MACS3's own default
+  # on fragment files is tested in run_frag_barcodes.sh.
   [[ "${fmt}" == FRAG ]] && { macs=(--min-length 200 --max-gap 30); }
   # MACS3 and RapidMACS name the paired-end window options differently.
   local windows=() w cut=(${CUT:--q 0.05})
   for w in ${WINDOWS:-}; do macs+=("--${w%%=*}" "${w#*=}"); windows+=("--frag-lambda-${w%%=*}" "${w#*=}"); done
   rapid=(${windows[@]+"${windows[@]}"} ${RAPID:-})
+  [[ "${fmt}" == FRAG ]] && rapid+=(--min-length 200 --max-gap 30)
   local flag=""
   case "${opt}" in
     old) flag=--macs3-frag-summit-parity; rapid+=("${flag}") ;;

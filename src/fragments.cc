@@ -43,7 +43,6 @@ class FileFragmentIterator final : public FragmentIterator {
   std::string InputPath() const override { return path_; }
 
   bool RowTotals(FragmentRowTotals* totals) const override {
-    if (barcodes_ == nullptr) return false;
     *totals = totals_;
     return true;
   }
@@ -64,11 +63,10 @@ class FileFragmentIterator final : public FragmentIterator {
         error_ = ErrPrefix() + reason;
         return false;
       }
-      if (barcodes_ != nullptr) {
-        ++totals_.rows;
-        totals_.row_bp += static_cast<int64_t>(parsed.end) - parsed.start;
-        if (!barcodes_->Contains(parsed.barcode, parsed.barcode_len)) continue;
-      }
+      ++totals_.rows;
+      totals_.row_bp += static_cast<int64_t>(parsed.end) - parsed.start;
+      if (barcodes_ != nullptr && !barcodes_->Contains(parsed.barcode, parsed.barcode_len))
+        continue;
       out->chrom_id = InternChrom(parsed.chrom);
       out->start = parsed.start;
       out->end = parsed.end;

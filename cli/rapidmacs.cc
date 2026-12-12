@@ -55,6 +55,10 @@ void Usage() {
          "  --out-prefix   Writes <prefix>.narrowPeak and companion outputs\n"
          "  --name|-n NAME Peaks are named \"<NAME>_peak_<i>\". "
          "Callpeak output defaults to \"NA\", matching MACS3.\n"
+         "  --outdir DIR   Directory of the output named by -n (default: the working directory).\n"
+         "                On FRAG input, -n or --outdir without an output option asks for the\n"
+         "                peak call and writes DIR/NAME_peaks.narrowPeak and DIR/NAME_summits.bed,\n"
+         "                the names MACS3 gives them.\n"
          "  -B, --bdg  Write NAME_treat_pileup.bdg and NAME_control_lambda.bdg beside the peaks.\n"
          "  --SPMR     With -B, write both tracks as signal per million reads: the values of\n"
          "             MACS2 by default and of MACS3 with --macs3 (they differ in the last digit).\n"
@@ -92,7 +96,9 @@ void Usage() {
          "  --call-summits  Call multiple subpeak summits, by the rules of the version chosen\n"
          "  --macs3-legacy-summits  With --macs3: --call-summits with the smoothed slope in floating\n"
          "                  point, as MACS3 3.0.5 to 3.1.0 compute it (implies --macs3)\n"
-         "  --min-length N / --max-gap N  Minimum peak length and largest gap to join (0 = default)\n"
+         "  --min-length N / --max-gap N  Minimum peak length and largest gap to join (0 = default:\n"
+         "                the mean fragment length, as MACS; on FRAG input the mean over the rows\n"
+         "                of the file, before any selection by barcode)\n"
          "  --treatment-reader CMD / --control-reader CMD  Run CMD with the input path as its "
          "final argument; read BAM from stdout. Use -t - or -c - for stdin.\n"
          "  --keep-dup {all,N}  Keep all or at most positive N duplicate coordinates\n"
@@ -135,8 +141,8 @@ void Usage() {
          "(sets --bdgpeakcall-cutoff=-log10(P); default: 1e-5)\n"
          "  --macs3-frag-qvalue Q        q-value/FDR threshold for --macs3-frag-* "
          "(mutually exclusive with explicit --macs3-frag-pvalue)\n"
-         "  --bdgpeakcall-min-len N      -l min length (default: 200)\n"
-         "  --bdgpeakcall-max-gap N      -g max gap (default: 30)\n"
+         "  --bdgpeakcall-min-len N      The same as --min-length (--bdgpeakcall-input alone: 200)\n"
+         "  --bdgpeakcall-max-gap N      The same as --max-gap (--bdgpeakcall-input alone: 30)\n"
          "  --macs3-frag-narrowpeak PATH  Diagnostic narrowPeak (FRAG: ppois+lambda+span;\n"
          "                pileup/lambda/ppois bedGraphs are written automatically if omitted)\n"
          "  --macs3-frag-summits PATH    Summits BED5 (one row per called summit)\n"
@@ -500,6 +506,7 @@ int main(int argc, char** argv) {
   std::string macs_bed_summits_out;
   std::string macs_bed_summary;
   std::string outdir = ".";
+  bool outdir_explicit = false;
   bool macs_bed_expand_counts = false;
   bool macs_bed_nomodel = false;
   bool macs_bed_nomodel_explicit = false;
@@ -749,6 +756,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       outdir = argv[++i];
+      outdir_explicit = true;
     } else if (a == "--effective-genome-size") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -1305,6 +1313,13 @@ int main(int argc, char** argv) {
       cutoff_is_qvalue = true;
     }
   }
+  // A fragment file takes MACS3's default length and gap too: its fragment
+  // length, the mean over the rows of the file. (The cutoff stays the fragment
+  // caller's own default.)
+  if (input_format == "FRAG") {
+    if (!min_length_explicit) auto_min_length = true;
+    if (!max_gap_explicit) auto_max_gap = true;
+  }
   if (preset_requires_control && control.empty()) {
     std::cerr << "--preset chip requires -c/--control\n";
     return 2;
@@ -1446,6 +1461,25 @@ int main(int argc, char** argv) {
                      paired_bdg_prefix + "_treat_pileup.bdg",
                      paired_bdg_prefix + "_control_lambda.bdg"}))
       return 2;
+  }
+  // MACS3's way of naming the output. On a fragment file, -n NAME or --outdir
+  // DIR without any output option asks for the peak call, written to
+  // DIR/NAME_peaks.narrowPeak and DIR/NAME_summits.bed.
+  if (!bedgraph && !macs_bed_surface && input_format == "FRAG" && !input.empty() &&
+      (!name_prefix.empty() || outdir_explicit) && out_prefix.empty() &&
+      macs3_frag_narrowpeak_out.empty() && macs3_frag_summits_out.empty() &&
+      pileup_bdg.empty() && frag_span_pileup_bdg.empty() && frag_lambda_bdg.empty() &&
+      frag_score_ppois_bdg.empty() && frag_score_fe_bdg.empty() &&
+      macs3_frag_ppois_override.empty() && bdgpeakcall_input.empty() &&
+      bdgpeakcall_output.empty()) {
+    if (!EnsureDir(outdir)) {
+      std::cerr << "Failed to create --outdir: " << outdir << "\n";
+      return 1;
+    }
+    const std::string stem =
+        PathJoin(outdir, SanitizeForPath(name_prefix.empty() ? "NA" : name_prefix));
+    macs3_frag_narrowpeak_out = stem + "_peaks.narrowPeak";
+    macs3_frag_summits_out = stem + "_summits.bed";
   }
   if (macs2 && macs310_subpeaks) {
     std::cerr << "--macs2 and --macs3-legacy-summits ask for the subpeaks of different programs; "
@@ -1907,7 +1941,8 @@ int main(int argc, char** argv) {
   }
   if (!barcodes_path.empty() && (!need_fragment_input || !bdgpeakcall_input.empty())) {
     std::cerr << "--barcodes selects fragments of a peak call, and none was asked for: give "
-                 "--macs3-frag-narrowpeak and --macs3-frag-summits (or --out-prefix)\n";
+                 "-n NAME or --outdir DIR, or --macs3-frag-narrowpeak and --macs3-frag-summits "
+                 "(or --out-prefix)\n";
     return 2;
   }
   if (input.empty() && !bdgpeakcall_pair) {
@@ -1919,6 +1954,12 @@ int main(int argc, char** argv) {
       frag_score_ppois_bdg.empty() && frag_score_fe_bdg.empty() &&
       !need_macs3_frag_np) {
     Usage();
+    std::cerr << "\nNo output was asked for. "
+              << (input_format == "FRAG"
+                      ? "On FRAG input give -n NAME or --outdir DIR for the peak files as MACS3 "
+                        "names them, or --macs3-frag-narrowpeak and --macs3-frag-summits.\n"
+                      : "Give --out-prefix PREFIX for the peak files, or -B with -n NAME and "
+                        "--outdir DIR.\n");
     return 2;
   }
   const bool need_bins = !out_prefix.empty() || !pileup_bdg.empty();
@@ -1998,7 +2039,7 @@ int main(int argc, char** argv) {
   }
   // The barcode allow-list, read once into an immutable hash table that every
   // reader thread shares. MACS3 decides the peak length and gap from the whole
-  // file, before it selects: when they were not given, they follow it here.
+  // file, before it selects; so do the readers here, which count every row.
   std::unique_ptr<const macs3::BarcodeSet> barcode_set;
   if (!barcodes_path.empty()) {
     std::string berr, bwarn;
@@ -2011,8 +2052,6 @@ int main(int argc, char** argv) {
     std::cerr << "[RapidMACS] barcodes: " << barcode_set->size() << " distinct from "
               << barcode_set->lines() << " lines of " << barcodes_path << "; selecting the "
               << (control.empty() ? "treatment" : "treatment and the control") << "\n";
-    if (!min_length_explicit) auto_min_length = true;
-    if (!max_gap_explicit) auto_max_gap = true;
   }
   const macs3::BarcodeSet* const barcodes = barcode_set.get();
 
@@ -2117,8 +2156,8 @@ int main(int argc, char** argv) {
     pr.min_length = bdgpeakcall_min_len;
     pr.max_gap = bdgpeakcall_max_gap;
     pr.barcodes = barcodes;
-    pr.min_length_from_rows = barcodes != nullptr && auto_min_length;
-    pr.max_gap_from_rows = barcodes != nullptr && auto_max_gap;
+    pr.min_length_from_rows = auto_min_length;
+    pr.max_gap_from_rows = auto_max_gap;
     pr.frag_pileup_max_count = frag_pileup_max_count;
     pr.macs3_uint8_counts = frag_pileup_macs3_uint8;
     pr.byte_parity_summits = macs3_frag_summit_parity;
@@ -2451,10 +2490,11 @@ int main(int argc, char** argv) {
       std::max<int32_t>(1, static_cast<int32_t>(treatment_fragment_length));
   if (auto_min_length) bdgpeakcall_min_len = macs_default_peak_geometry;
   if (auto_max_gap) bdgpeakcall_max_gap = macs_default_peak_geometry;
-  if (barcodes != nullptr && (auto_min_length || auto_max_gap))
+  if (input_format == "FRAG" && (auto_min_length || auto_max_gap))
     std::fprintf(stderr,
-                 "[RapidMACS] fragment length of all rows before the barcode selection: %.9g bp"
+                 "[RapidMACS] fragment length of all rows%s: %.9g bp"
                  " (MACS3's d); minimum peak length %d, maximum gap %d\n",
+                 barcodes != nullptr ? " before the barcode selection" : "",
                  treatment_fragment_length, bdgpeakcall_min_len, bdgpeakcall_max_gap);
   if (!control.empty() &&
       treatment_fragment_length > static_cast<double>(frag_lambda_llocal)) {

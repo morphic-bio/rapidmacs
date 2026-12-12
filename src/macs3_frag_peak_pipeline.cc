@@ -129,6 +129,12 @@ double MeanFragmentLengthOfRows(int64_t rows, int64_t row_bp) {
   return static_cast<float>(static_cast<float>(row_bp) / static_cast<float>(rows));
 }
 
+// Why ResolveRowGeometry() failed: the file had no rows, or its rows were not counted.
+static const char* RowGeometryError(bool counted) {
+  return counted ? "no fragments in the treatment file"
+                 : "the mean fragment length of the input is not known";
+}
+
 bool ResolveRowGeometry(const Macs3FragPeakPipelineParams& params, int64_t rows,
                         int64_t row_bp, Macs3FragPeakPipelineParams* resolved) {
   *resolved = params;
@@ -139,10 +145,11 @@ bool ResolveRowGeometry(const Macs3FragPeakPipelineParams& params, int64_t rows,
   if (params.min_length_from_rows) resolved->min_length = d;
   if (params.max_gap_from_rows) resolved->max_gap = d;
   std::fprintf(stderr,
-               "[RapidMACS] fragment length of all %lld rows before the barcode selection: %.9g bp"
+               "[RapidMACS] fragment length of all %lld rows%s: %.9g bp"
                " (MACS3's d); minimum peak length %d, maximum gap %d\n",
-               static_cast<long long>(rows), MeanFragmentLengthOfRows(rows, row_bp),
-               resolved->min_length, resolved->max_gap);
+               static_cast<long long>(rows),
+               params.barcodes != nullptr ? " before the barcode selection" : "",
+               MeanFragmentLengthOfRows(rows, row_bp), resolved->min_length, resolved->max_gap);
   resolved->min_length_from_rows = resolved->max_gap_from_rows = false;
   return true;
 }
@@ -738,7 +745,7 @@ bool RunMacs3FragPeakPipelineFromIterator(
   if (params.barcodes != nullptr && n_frag_rows == 0)
     return fail(NoSelectedFragmentsMessage(*params.barcodes, "treatment", totals.rows));
   if (!ResolveRowGeometry(params, counted ? totals.rows : 0, counted ? totals.row_bp : 0, &resolved))
-    return fail("the mean fragment length of the input is not known");
+    return fail(RowGeometryError(counted));
 
   return RunMacs3FragPeakPipelineFromWorkspace(
       &workspace, resolved, user_paths, narrowpeak_out, summits_out,
@@ -768,7 +775,7 @@ bool RunMacs3FragPeakPipelineFromFragmentPieces(
   }
   Macs3FragPeakPipelineParams resolved;
   if (!ResolveRowGeometry(params, tracks.stats.rows_parsed, tracks.stats.row_bp_parsed, &resolved)) {
-    if (error_message) *error_message = "the mean fragment length of the input is not known";
+    if (error_message) *error_message = RowGeometryError(true);
     return true;
   }
   *ok = CallBamStreamPeaks(&tracks, nullptr, resolved, narrowpeak_out, summits_out, stage_profile,
@@ -810,7 +817,7 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
                                            tracks.stats.rows_parsed));
   Macs3FragPeakPipelineParams resolved;
   if (!ResolveRowGeometry(params, tracks.stats.rows_parsed, tracks.stats.row_bp_parsed, &resolved))
-    return fail("the mean fragment length of the input is not known");
+    return fail(RowGeometryError(true));
   if (shared_scorer) {
     if (work_dir_used) work_dir_used->clear();
     if (!CallBamStreamPeaks(&tracks, nullptr, resolved, narrowpeak_out, summits_out, stage_profile,

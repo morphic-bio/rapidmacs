@@ -77,8 +77,8 @@ struct Batch {
   bool has_error = false;
   int64_t error_line = 0;  // 1-based within the batch
   std::string error_reason;
-  // With a selection by barcode: every well-formed row of the chunk, kept or
-  // not (see macs3::FragmentRowTotals).
+  // Every well-formed row of the chunk, kept by a selection by barcode or not
+  // (see macs3::FragmentRowTotals).
   int64_t rows = 0, row_bp = 0;
 };
 
@@ -119,11 +119,9 @@ void ParseChunk(Chunk* chunk, Batch* batch, const BarcodeSet* barcodes) {
       batch->error_reason = reason;
       return;
     }
-    if (barcodes != nullptr) {
-      ++batch->rows;
-      batch->row_bp += static_cast<int64_t>(parsed.end) - parsed.start;
-      if (!barcodes->Contains(parsed.barcode, parsed.barcode_len)) continue;
-    }
+    ++batch->rows;
+    batch->row_bp += static_cast<int64_t>(parsed.end) - parsed.start;
+    if (barcodes != nullptr && !barcodes->Contains(parsed.barcode, parsed.barcode_len)) continue;
     if (last_id < 0 || batch->names[last_id] != parsed.chrom) {
       auto it = index.find(parsed.chrom);
       if (it == index.end()) {
@@ -178,7 +176,6 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
   std::string InputPath() const override { return path_; }
 
   bool RowTotals(FragmentRowTotals* totals) const override {
-    if (barcodes_ == nullptr) return false;
     *totals = totals_;
     return true;
   }

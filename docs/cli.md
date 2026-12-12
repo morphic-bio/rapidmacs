@@ -15,7 +15,7 @@ There are two output surfaces, and which flags apply depends on which you use.
 
 | You have | Use | Outputs |
 |---|---|---|
-| A fragments TSV (10x / Cell Ranger ARC / Chromap) | `-f FRAG` with `--macs3-frag-narrowpeak` / `--macs3-frag-summits` | narrowPeak + summits at the paths you name |
+| A fragments TSV (10x / Cell Ranger ARC / Chromap) | `-f FRAG` with `-n` and `--outdir`, or with `--macs3-frag-narrowpeak` / `--macs3-frag-summits` | `<outdir>/<name>_peaks.narrowPeak` and `<name>_summits.bed`, as MACS3 names them, or narrowPeak + summits at the paths you name |
 | A coordinate-sorted paired-end BAM | `--preset chip` or `--preset cutrun` with `--out-prefix` | `<prefix>.narrowPeak` and companions |
 | A BEDPE file | `-f BEDPE` with `--out-prefix` | `<prefix>.narrowPeak` and companions |
 | Single-end reads as coordinate-sorted BED or BAM | `-f BED` or `-f BAM` with `-t`, optionally `-c`, `-n` and `--outdir` | `<outdir>/<name>_peaks.narrowPeak` and `<name>_summits.bed`, as MACS3 names them |
@@ -65,8 +65,8 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--bdgpeakcall-cutoff X` | 5 | `-log10` score cutoff on the FRAG path |
 | `--macs3-frag-pvalue P` | 1e-5 | sets the cutoff from a raw p-value |
 | `--macs3-frag-qvalue Q` | — | q-value form; mutually exclusive with an explicit p-value |
-| `--bdgpeakcall-min-len N` | 200 | minimum peak length, MACS3 `-l` |
-| `--bdgpeakcall-max-gap N` | 30 | maximum gap to link, MACS3 `-g` |
+| `--bdgpeakcall-min-len N` | as `--min-length` | minimum peak length; the same setting as `--min-length`. For `--bdgpeakcall-input` alone the default is 200, MACS3 `bdgpeakcall -l` |
+| `--bdgpeakcall-max-gap N` | as `--max-gap` | maximum gap to link; the same setting as `--max-gap`. For `--bdgpeakcall-input` alone the default is 30, MACS3 `bdgpeakcall -g` |
 | `--slocal N`, `--frag-lambda-slocal N` | 1000 | small local background window, used with a control; 0 = none |
 | `--llocal N`, `--frag-lambda-llocal N` | 10000 | large local background window; 0 = none, with a control and `--llocal` only |
 | `--scale-to {small,large}` | `small` | treatment/control depth target |
@@ -76,7 +76,7 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--macs3`, `--macs-version 3.1.0` | off | the output of MACS3 3.1.0: its `-g` sizes, its fragment-file summits, and with `--call-summits` its subpeaks, with the smoothed slope computed exactly. From 1.2.0 to 1.2.6 this mode was the default. Naming both modes in one command is refused |
 | `--call-summits` | off | the smoothed-signal subpeak algorithm of the version chosen: MACS2 and MACS3 through 3.0.4 by default, MACS3 3.1.0 with `--macs3`. A summit whose smoothed slope is exactly 0 is kept by the first set of rules and dropped by the second ([methodology](methodology.md), section 8.1); emits `1a`, `1b`, … names |
 | `--macs3-legacy-summits` | off | with `--call-summits`: the smoothed slope in floating point, as MACS3 3.0.5 to 3.1.0 compute it. A slope of exactly 0 then comes out as a rounding error, and a summit there is kept or dropped by it; in MACS3 the outcome depends on the processor, so this option equals 3.1.0 on some inputs and machines and not on others ([methodology](methodology.md), section 8.1). Implies `--macs3`; refused with `--macs2` |
-| `--min-length N`, `--max-gap N` | see below | minimum peak length and largest gap to join, by MACS's names; 0 leaves the default. The same settings as `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap`, for every input format. Single-end defaults: `--extsize` and the tag length |
+| `--min-length N`, `--max-gap N` | the fragment length | minimum peak length and largest gap to join, by MACS's names; 0 leaves the default. The same settings as `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap`, for every input format. The default of both is MACS's: the mean fragment length without its fraction. On BAMPE and BEDPE it is the mean over the treatment's fragments. On a fragment file it is the mean over the rows of the file, whatever their counts and before any selection by barcode, and the run prints it. Through 1.2.6 fragment files defaulted to 200 and 30; `--min-length 200 --max-gap 30` gives that. Single-end defaults: `--extsize` and the tag length |
 
 ## Output
 
@@ -87,6 +87,12 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--out-prefix PATH` | Writes `<PATH>.narrowPeak` and companions. The BAMPE/BEDPE surface. |
 | `--macs3-frag-narrowpeak PATH` | narrowPeak output on the FRAG path. |
 | `--macs3-frag-summits PATH` | Summits BED5 on the FRAG path, one row per summit. |
+
+On a fragment file, `-n NAME` or `--outdir DIR` without any output option asks
+for the peak call and writes `DIR/NAME_peaks.narrowPeak` and
+`DIR/NAME_summits.bed`, as MACS3 does (`NA` without `-n`, the working directory
+without `--outdir`). BAMPE and BEDPE calls name their peak files with
+`--out-prefix` or with explicit paths.
 
 With `-B -n NAME --outdir DIR`, DIR holds the default peak files and both
 bedGraphs. The default filename stem without `-n` is `macs_bed` for single-end

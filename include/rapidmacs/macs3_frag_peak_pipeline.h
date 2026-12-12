@@ -41,13 +41,14 @@ struct Macs3FragPeakPipelineParams {
   // passes must have been opened with the same set); the entry points use it
   // to refuse a selection that leaves no fragment, and to report it.
   const macs3::BarcodeSet* barcodes = nullptr;
-  // With a selection by barcode, MACS3 takes the fragment length d from every
-  // row of the file, as it is before the selection, and uses it for the
-  // default minimum peak length and maximum gap, while the pileup and the
-  // background come from the selected fragments only. These two flags ask for
-  // that default: the entry points that read the file replace min_length or
-  // max_gap by that length (int32 of the float32 mean, at least 1) after
-  // reading it. Leave them false where the value was given.
+  // MACS3 takes the fragment length d of a fragment file from every row of
+  // the file, also with a selection by barcode (as the file is before the
+  // selection), and uses it for the default minimum peak length and maximum
+  // gap, while the pileup and the background come from the selected fragments
+  // only. These two flags ask for that default: the entry points that read
+  // the file replace min_length or max_gap by that length (int32 of the
+  // float32 mean, at least 1) after reading it. Leave them false where the
+  // value was given.
   bool min_length_from_rows = false;
   bool max_gap_from_rows = false;
   // MACS3 --max-count: applies to all count uses, including summit

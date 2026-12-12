@@ -22,7 +22,21 @@ README's section on byte identity.
   is matched during parsing in the single streaming pass, and the minimum peak length
   and maximum gap default to the mean fragment length of the whole input, as in MACS3.
   Invalid combinations, an unreadable or empty list and an empty selection stop with
-  an error and no output. A call without the option is unchanged.
+  an error and no output.
+- **Fragment files take MACS3's default peak length and gap.** A `-f FRAG` peak call
+  that gives neither `--min-length` nor `--max-gap` (nor `--bdgpeakcall-min-len`,
+  `--bdgpeakcall-max-gap`) uses the mean fragment length of the file for both, as
+  MACS3 does: the mean over the rows of the file, whatever their counts and before
+  any selection by barcode, without its fraction. Through 1.2.6 such a call used 200
+  and 30, so it writes other peaks now; `--min-length 200 --max-gap 30` keeps the
+  old output, and a call that gives both values is unchanged. The run prints the
+  length it used. The `--bdgpeakcall-input` diagnostic keeps 200 and 30, the
+  defaults of MACS3's `bdgpeakcall`.
+- On `-f FRAG`, `-n NAME` or `--outdir DIR` without an output option asks for the
+  peak call and writes `DIR/NAME_peaks.narrowPeak` and `DIR/NAME_summits.bed`,
+  MACS3's names (`NA` without `-n`, the working directory without `--outdir`). Such
+  a call used to print the usage text. A call that asks for no output now says so
+  after the usage text.
 - `--cells` on a call that is neither a FRAG peak call nor a projection is refused
   instead of being ignored.
 - A fragments file that is gzip-compressed is read as such by its first bytes in the

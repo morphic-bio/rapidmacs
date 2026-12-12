@@ -6,7 +6,9 @@
 # for the default peak length and gap; the subsets here have means far from it.
 # Also: plain, gzip and BGZF input, 1 and 8 threads, unsorted input, counts above
 # one with and without --max-count, explicit --min-length and --max-gap, -B (both
-# tracks, also with --SPMR), and the calls that must be refused. Regenerate the
+# tracks, also with --SPMR), and the calls that must be refused. Without a list:
+# MACS3's default length and gap (the mean length of the file's rows) and MACS3's
+# output names (-n and --outdir alone ask for the peak call). Regenerate the
 # references with
 #   UPDATE_GOLDENS=1 MACS3=/path/to/macs3-3.0.4 MACS3_310=/path/to/macs3-3.1.0 tests/run_frag_barcodes.sh
 # The fixture (tests/fixtures/frag_barcodes) is synthetic: four groups of barcodes with
@@ -143,6 +145,60 @@ check_tracks bdg_B_spmr_310 3.1.0 B - --SPMR
 check_tracks bdg_AC_control_310 3.1.0 AC c
 check_tracks bdg_AC_control_spmr_310 3.1.0 AC c --SPMR
 
+# Without a list too, a FRAG peak call takes MACS3's default length and gap, the mean
+# length of the file's rows, and -n with --outdir alone ask for it, under MACS3's names.
+D6="$(awk '{n++; s+=$3-$2} END{printf "%d", s/n}' "${WORK}/t6k.plain")"
+# check_default NAME VERSION CONTROL(c or -) [extra arguments for both programs]
+check_default() {
+  local name=$1 version=$2 ctl=$3; shift 3
+  local extra=("$@") modes=("") cargs=() mode variant enc thr out
+  [[ "${version}" == 3.1.0 ]] && modes=(--macs3)
+  [[ "${ctl}" == c ]] && modes=("" --macs3)         # a control follows 3.1.0 in both modes
+  if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+    local bin="${MACS3}"; [[ "${version}" == 3.1.0 ]] && bin="${MACS3_310}"
+    local cref=(); [[ "${ctl}" == c ]] && cref=(-c "${WORK}/c6k.gz")
+    (cd "${WORK}" && "${bin}" callpeak "${G[@]}" -t "${WORK}/t6k.gz" ${cref[@]+"${cref[@]}"} \
+       ${extra[@]+"${extra[@]}"} -n x --outdir "${WORK}/ref_${name}" >"${WORK}/ref.log" 2>&1) ||
+      fail "MACS3 ${version} on ${name}"
+    mkdir -p "${GOLDEN}/${name}"
+    cp "${WORK}/ref_${name}/x_peaks.narrowPeak" "${WORK}/ref_${name}/x_summits.bed" "${GOLDEN}/${name}/"
+  fi
+  [[ -s "${GOLDEN}/${name}/x_peaks.narrowPeak" ]] || fail "${name}: the reference has no peaks"
+  for mode in "${modes[@]}"; do
+    for variant in "${TRACK_INPUTS[@]}"; do
+      enc=${variant%_*}; thr=${variant#*_}; out="${WORK}/${name}_${mode#--}_${variant}"
+      cargs=(); [[ "${ctl}" == c ]] && cargs=(-c "${WORK}/c6k.${enc}")
+      "${CLI}" "${G[@]}" ${mode:+"${mode}"} --peak-caller-threads "${thr}" -t "${WORK}/t6k.${enc}" \
+        ${cargs[@]+"${cargs[@]}"} ${extra[@]+"${extra[@]}"} -n x --outdir "${out}" \
+        >"${out}.log" 2>&1 || fail "${name} ${mode} ${variant}: exit $?"
+      cmp "${out}/x_peaks.narrowPeak" "${GOLDEN}/${name}/x_peaks.narrowPeak" || fail "${name} ${mode} ${variant}: narrowPeak differs from MACS3 ${version}"
+      cmp "${out}/x_summits.bed" "${GOLDEN}/${name}/x_summits.bed" || fail "${name} ${mode} ${variant}: summits differ from MACS3 ${version}"
+      if [[ "${extra[*]-}" != *--min-length* ]]; then
+        grep -q "minimum peak length ${D6}, maximum gap ${D6}" "${out}.log" ||
+          fail "${name} ${mode} ${variant}: the peak length and gap are not the mean length of the rows (${D6})"
+      fi
+    done
+  done
+  echo "PASS: ${name} (MACS3 ${version}): no list, -n and --outdir alone, $(wc -l < "${GOLDEN}/${name}/x_peaks.narrowPeak") peaks; narrowPeak and summits byte-identical, ${#modes[@]} mode(s) x ${#TRACK_INPUTS[@]} inputs"
+}
+check_default d_304 3.0.4 -
+check_default d_310 3.1.0 -
+check_default dc_310 3.1.0 c
+check_default d_200_30_304 3.0.4 - --min-length 200 --max-gap 30
+# The default and the 200 and 30 of releases through 1.2.6 must not give the same peaks here.
+! cmp -s "${GOLDEN}/d_304/x_peaks.narrowPeak" "${GOLDEN}/d_200_30_304/x_peaks.narrowPeak" ||
+  fail "MACS3's default and --min-length 200 --max-gap 30 give the same peaks: the default is not tested"
+out="${WORK}/names"; mkdir -p "${out}/cwd"
+(cd "${out}/cwd" && "${CLI}" "${G[@]}" -t "${WORK}/t6k.gz" -n x >log 2>&1) || fail "-n alone: exit $?"
+cmp "${out}/cwd/x_peaks.narrowPeak" "${GOLDEN}/d_304/x_peaks.narrowPeak" || fail "-n alone: not MACS3's file in the working directory"
+"${CLI}" "${G[@]}" -t "${WORK}/t6k.gz" --outdir "${out}/na" >"${out}/na.log" 2>&1 || fail "--outdir alone: exit $?"
+cmp <(awk 'BEGIN{FS=OFS="\t"} {sub(/^NA_/, "x_", $4); print}' "${out}/na/NA_peaks.narrowPeak") "${GOLDEN}/d_304/x_peaks.narrowPeak" ||
+  fail "--outdir alone: not MACS3's peaks under the name NA"
+[[ -s "${out}/na/NA_summits.bed" ]] || fail "--outdir alone: no NA_summits.bed"
+rc=0; "${CLI}" "${G[@]}" -t "${WORK}/t6k.gz" >"${out}/none.out" 2>"${out}/none.err" || rc=$?
+[[ "${rc}" == 2 ]] && grep -q "No output was asked for" "${out}/none.err" || fail "a call that asks for no output: exit ${rc}"
+echo "PASS: -n alone, --outdir alone (NA), and a call that asks for no output (exit 2, with the reason)"
+
 # The subsets' own means differ from the file's: the test is only meaningful then.
 for l in A B; do
   m="$(awk 'NR==FNR{a[$1]=1;next} ($4 in a){n++; s+=$3-$2} END{printf "%d", s/n}' "${FIX}/bc_${l}.txt" "${WORK}/t.plain")"
@@ -178,6 +234,9 @@ refuse 2 "--barcodes with no peak output" "${CLI}" "${G[@]}" -t "${WORK}/t.plain
 refuse 2 "--barcodes with two treatment files" "${CLI}" "${G[@]}" -t "${WORK}/t.plain" "${WORK}/t.gzip" --barcodes "${FIX}/bc_A.txt" "${P[@]}"
 refuse 1 "a fragment file with three columns" "${CLI}" "${G[@]}" -t "${WORK}/three.frag" --barcodes "${FIX}/bc_A.txt" "${P[@]}"
 refuse 1 "a Chromap bulk fragment file" "${CLI}" "${G[@]}" -t "${WORK}/bulk.frag" --barcodes "${FIX}/bc_A.txt" "${P[@]}"
+: > "${WORK}/norows.frag"
+refuse 1 "a fragment file without rows" "${CLI}" "${G[@]}" -t "${WORK}/norows.frag" -n x --outdir "${O}"
+grep -q "no fragments in the treatment file" "${O}/stderr" || fail "a fragment file without rows: the message does not say so"
 refuse 2 "FRAG outputs named next to the BED projection only" "${CLI}" --input-fragments "${WORK}/t.plain" --cells "${FIX}/bc_A.txt" --macs-bed-out "${O}/x.bed" "${P[@]}"
 
 echo "== the call of GitHub issue 1 (the shape of it): preset, --cells, --out-prefix and both outputs"

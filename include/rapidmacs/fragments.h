@@ -54,8 +54,8 @@ class FragmentIterator {
 
   // Rows read so far, whether or not a selection by barcode kept them (see
   // FragmentRowTotals). Complete once Next()/NextBatch() has returned false.
-  // False when this iterator does not count them: only an iterator opened with
-  // a barcode selection does, to leave an ordinary read as it was.
+  // False when this iterator does not count them: the iterators over a file do,
+  // those over records held in memory do not.
   virtual bool RowTotals(FragmentRowTotals* totals) const {
     (void)totals;
     return false;

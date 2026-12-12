@@ -144,6 +144,12 @@ bin/rapidmacs --preset shiftTAG -f FRAG -t fragments.tsv.gz -g hs \
   --macs3-frag-narrowpeak out/atac.narrowPeak \
   --macs3-frag-summits out/atac.summits.bed
 
+# The same call as MACS3 writes it: macs3 callpeak -f FRAG -t fragments.tsv.gz
+# -g hs -q 0.05 -n atac --outdir out. It writes out/atac_peaks.narrowPeak and
+# out/atac_summits.bed; the minimum length and the gap are MACS3's defaults.
+# Keep the -q: without a cutoff a fragment-file call uses -p 1e-5 here.
+bin/rapidmacs -f FRAG -t fragments.tsv.gz -g hs -q 0.05 -n atac --outdir out
+
 # ChIP-seq: the chip preset requires a control.
 bin/rapidmacs --preset chip -t ctcf.bam -c input.bam \
   -n ctcf --out-prefix out/ctcf
@@ -206,20 +212,24 @@ duplicates count once). It is MACS3's `--barcodes`, and `--cells PATH` is an ali
 `-f FRAG` peak calls. The list applies to the treatment and to a control. A fragment
 is tested while its line is parsed and an excluded one is dropped before anything
 stores it, so the call stays a single streaming pass and reads no more than a call
-without the option. Without the option nothing changes.
+without the option.
 
 ```sh
+# macs3 callpeak -f FRAG -g hs -q 0.05 --max-count 1 -t atac_fragments.tsv.gz \
+#   --barcodes cells.txt -n sample --outdir out
 rapidmacs -f FRAG -g hs -q 0.05 --frag-pileup-max-count 1 \
-  -t atac_fragments.tsv.gz --barcodes cells.txt -n sample \
-  --macs3-frag-narrowpeak out/sample_peaks.narrowPeak \
-  --macs3-frag-summits out/sample_summits.bed
+  -t atac_fragments.tsv.gz --barcodes cells.txt -n sample --outdir out
 ```
+
+This writes `out/sample_peaks.narrowPeak` and `out/sample_summits.bed`;
+`--macs3-frag-narrowpeak` and `--macs3-frag-summits` name other paths.
 
 As in MACS3, the mean fragment length is taken from every row of the input before the
 selection, and it sets the minimum peak length and the maximum gap (both equal to its
 integer part) unless `--min-length` or `--max-gap` is given; the selected fragments
-give the pileup and the background. The call prints that length. (Without
-`--barcodes`, `-f FRAG` keeps its fixed defaults of 200 and 30.) The call stops with
+give the pileup and the background. The call prints that length. Every fragment-file
+peak call has this default, with or without `--barcodes`; through 1.2.6 the defaults
+were 200 and 30, which `--min-length 200 --max-gap 30` still gives. The call stops with
 an error, and writes no output, if the list is empty or unreadable, if no fragment of
 the treatment or the control belongs to it, if the input has no barcode column (a
 three-column file or the seven-column Chromap bulk schema), or if `--barcodes` is given

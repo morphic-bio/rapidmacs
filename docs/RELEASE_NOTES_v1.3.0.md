@@ -34,7 +34,7 @@ together with the other subpeak rules of MACS3 v3.1.0, as v1.2.0 to v1.2.6 did
 by default. With `--macs2`, a summit of zero slope can lie one base from where
 v1.2.x placed it.
 
-A command with no mode flag writes different files in v1.3.0 in three cases:
+A command with no mode flag writes different files in v1.3.0 in four cases:
 
 - **`-g hs`, `mm`, `ce` or `dm` on BAMPE, BEDPE, BED or BAM.** The names now
   stand for MACS2's sizes (2.7e9, 1.87e9, 9e7, 1.2e8) where they stood for
@@ -50,6 +50,11 @@ A command with no mode flag writes different files in v1.3.0 in three cases:
 - **A fragment file without a control.** A summit on a plateau of tied pileup is
   placed as MACS3 v3.0.3 places it. On the two PBMC test files this moves about
   2% of the summits, by a median of 3 bp. Intervals do not change.
+- **A fragment file without `--min-length` and `--max-gap`,** in both modes. The
+  two default to the mean fragment length of the file, as in MACS3, where they
+  were 200 and 30. A command that gives both values (or
+  `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap`) writes what it wrote;
+  `--min-length 200 --max-gap 30` keeps the old output of one that gave neither.
 
 Without `--call-summits` and with the genome size given as a number, BAMPE,
 BEDPE and single-end output is the same in v1.2.6 and v1.3.0, and in both modes.
@@ -203,6 +208,18 @@ pass. The mean fragment length comes from the whole input, as in MACS3, and give
 default minimum peak length and maximum gap. The README section "Selecting cells on a
 fragments file" has the rules and the errors. Output was compared with MACS3 3.0.4 (default
 mode) and 3.1.0 (`--macs3`), see the test `tests/run_frag_barcodes.sh`.
+
+## MACS3's defaults and names on fragment files
+
+A `macs3 callpeak -f FRAG` command that names its cutoff now carries over with its
+own options (without `-q` or `-p` a fragment-file call here uses a p-value of 1e-5,
+MACS3 a q-value of 0.05). Without
+`--min-length` and `--max-gap`, the minimum peak length and the maximum gap are the
+mean fragment length of the file, taken over its rows before any selection by
+barcode, as MACS3 takes it; the run prints the value. `-n NAME` or `--outdir DIR`
+without an output option asks for the peak call and writes
+`DIR/NAME_peaks.narrowPeak` and `DIR/NAME_summits.bed`. MACS3's `--max-count` is
+`--frag-pileup-max-count` here.
 
 ## Checked
 

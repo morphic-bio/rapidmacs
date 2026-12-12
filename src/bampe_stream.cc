@@ -1767,7 +1767,7 @@ bool StreamSortedFragmentTracks(macs3::FragmentIterator& iter,
     *error = iter.Error();
     return false;
   }
-  // With a selection by barcode the iterator counts every row it read, kept or
+  // A file iterator counts every row it read, kept by a selection by barcode or
   // not: MACS3's fragment length comes from all of them.
   macs3::FragmentRowTotals totals;
   if (iter.RowTotals(&totals)) {
@@ -1932,13 +1932,13 @@ bool ReadFragmentPieces(const std::string& path, int threads,
                                                                params.barcodes != nullptr);
         if (status == macs3::internal::LineStatus::kSkip) continue;
         if (status == macs3::internal::LineStatus::kError) throw std::runtime_error(reason);
-        if (params.barcodes != nullptr) {
-          // Every row counts toward MACS3's fragment length; only the selected
-          // ones go on, before the order and chromosome checks below.
-          ++file.stats.rows_parsed;
-          file.stats.row_bp_parsed += int64_t(rec.end) - rec.start;
-          if (!params.barcodes->Contains(rec.barcode, rec.barcode_len)) continue;
-        }
+        // Every row counts toward MACS3's fragment length; with a selection by
+        // barcode only the selected ones go on, before the order and chromosome
+        // checks below.
+        ++file.stats.rows_parsed;
+        file.stats.row_bp_parsed += int64_t(rec.end) - rec.start;
+        if (params.barcodes != nullptr && !params.barcodes->Contains(rec.barcode, rec.barcode_len))
+          continue;
         if (active < 0 || name != rec.chrom) {
           const int32_t tid = table->Intern(rec.chrom);
           if (!seen.insert(tid).second) {

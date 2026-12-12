@@ -1,7 +1,7 @@
 // Unit: BarcodeSet (list parsing, duplicates, errors) and the selection of
 // fragments by barcode in the file iterators: every reader returns the same
 // selected records as filtering the unselected read, counts every well-formed
-// row (selected or not) in RowTotals, and an ordinary read counts none.
+// row (selected or not) in RowTotals, as an ordinary read does.
 #include "rapidmacs/barcode_set.h"
 #include "rapidmacs/fragments.h"
 
@@ -141,7 +141,7 @@ int main() {
   Require(set != nullptr, "iterator list loads");
   if (set) {
     const Drained all = Drain(plain, 1, nullptr);
-    Require(all.error.empty() && !all.has_totals, "an ordinary read counts no row totals");
+    Require(all.error.empty() && all.has_totals, "an ordinary read reports row totals");
     int64_t want_rows = 0, want_bp = 0;
     std::vector<macs3::FragmentRecord> want;
     {
@@ -155,10 +155,17 @@ int main() {
         ++row;
       }
     }
+    Require(all.totals.rows == want_rows && all.totals.row_bp == want_bp,
+            "the row totals of an ordinary read are its rows");
     const std::string files[] = {plain, gzip, bgzf};
     const int threads[] = {1, 4};
     for (const std::string& f : files) {
       for (int t : threads) {
+        const Drained plain_read = Drain(f, t, nullptr);
+        Require(plain_read.error.empty() && plain_read.has_totals &&
+                    plain_read.totals.rows == want_rows && plain_read.totals.row_bp == want_bp &&
+                    plain_read.recs.size() == all.recs.size(),
+                "an ordinary read counts every row, in every encoding and thread count");
         const Drained d = Drain(f, t, set.get());
         Require(d.error.empty(), "a selected read has no error");
         Require(d.has_totals, "a selected read reports row totals");
