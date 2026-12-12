@@ -114,7 +114,7 @@ CLI = $(BINDIR)/rapidmacs
         test test-unit test-stream-bedgraphs \
         test-legacy-streaming-100k test-macs3-frag-100k \
         test-chipseq test-cutrun test-keepdup test-singleton-parity test-frag-max-count \
-        test-single-end test-genome-size test-local-windows test-text-fragments test-macs2
+        test-single-end test-genome-size test-local-windows test-text-fragments test-macs2 test-frag-barcodes
 
 all: rapidmacs
 
@@ -184,13 +184,16 @@ test-macs2: $(CLI)
 test-frag-max-count: $(CLI)
 	tests/run_frag_max_count_parity.sh
 
+test-frag-barcodes: $(CLI)
+	tests/run_frag_barcodes.sh
+
 # Unit tests (compiled binaries under build/tests/, run sequentially).
 test-unit: $(LIB)
 	CXX="$(CXX)" OPENMP_CXXFLAGS="$(OPENMP_CXXFLAGS)" OPENMP_LDFLAGS="$(OPENMP_LDFLAGS)" \
 	TEST_CPPFLAGS="$(filter -I%,$(CPPFLAGS_LOCAL))" TEST_LDFLAGS="$(filter -L%,$(LDFLAGS_LOCAL))" \
 	tests/run_unit_tests.sh
 
-test: test-unit test-stream-bedgraphs test-keepdup test-singleton-parity test-single-end test-text-fragments test-genome-size test-local-windows test-macs2 test-frag-max-count \
+test: test-unit test-stream-bedgraphs test-keepdup test-singleton-parity test-single-end test-text-fragments test-genome-size test-local-windows test-macs2 test-frag-max-count test-frag-barcodes \
       test-legacy-streaming-100k test-macs3-frag-100k test-chipseq test-cutrun
 
 clean:

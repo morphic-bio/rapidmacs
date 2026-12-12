@@ -1617,6 +1617,18 @@ int main(int argc, char** argv) {
         !macs_bed_treat_bdg.empty() ||
         !macs_bed_lambda_bdg.empty() || !macs_bed_ppois_bdg.empty();
 
+    // Nothing was asked of a BED call, so the call to run would be a FRAG one,
+    // and the FRAG outputs are not written from here. Say so before anything is
+    // done instead of returning 0 with them missing.
+    if (!wants_call && (!macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty() ||
+                        !out_prefix.empty())) {
+      std::cerr << "--out-prefix, --macs3-frag-narrowpeak and --macs3-frag-summits name the "
+                   "outputs of FRAG, BAMPE and BEDPE peak calls; the BED projection options "
+                   "given here (--input-fragments, --macs-bed-*) do not write them, so nothing "
+                   "was done\n";
+      return 2;
+    }
+
     chromap::peaks::SignacBedProjectionResult projection;
     bool have_projection = false;
     std::string bed_input = macs_bed_input;
@@ -1652,15 +1664,6 @@ int main(int argc, char** argv) {
       }
     }
     if (!wants_call) {
-      // Nothing was asked of the projection or of a BED call. The FRAG outputs
-      // are not written here, so a command that names them has not been run.
-      if (!macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty() ||
-          !out_prefix.empty()) {
-        std::cerr << "--out-prefix, --macs3-frag-narrowpeak and --macs3-frag-summits are written "
-                     "by FRAG, BAMPE and BEDPE peak calls, not by the BED projection options "
-                     "given here (--input-fragments, --macs-bed-*); nothing was written\n";
-        return 2;
-      }
       return 0;
     }
     if (grouped) {

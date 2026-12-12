@@ -227,7 +227,13 @@ bool LoadFragmentsFromTsv(const std::string& path,
   if (all_rows) *all_rows = macs3::FragmentRowTotals();
   bool no_barcode_column = false;
   std::unordered_map<std::string, size_t> index_of;
-  const bool use_gz = path.size() >= 3 && path.compare(path.size() - 3, 3, ".gz") == 0;
+  // Compressed input is recognised by its first two bytes, not by the file name.
+  bool use_gz = path.size() >= 3 && path.compare(path.size() - 3, 3, ".gz") == 0;
+  if (!use_gz) {
+    std::ifstream magic(path.c_str(), std::ios::binary);
+    unsigned char m[2] = {0, 0};
+    if (magic.read(reinterpret_cast<char*>(m), 2) && m[0] == 0x1f && m[1] == 0x8b) use_gz = true;
+  }
   gzFile gz = nullptr;
   std::ifstream fin;
   if (use_gz) {
