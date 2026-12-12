@@ -15,6 +15,19 @@ README's section on byte identity.
 | Fragment file without a control | `--macs3-frag-summit-parity` | no flag |
 | Fragment file with a control | no flag | no flag |
 
+- `--barcodes PATH` selects fragments by barcode on `-f FRAG` peak calls, as MACS3's
+  `--barcodes` does, and `--cells PATH` is its alias there (fixes issue #1: `--cells`
+  on a FRAG peak call used to be read as the allow-list of the BED projection and the
+  call wrote nothing and exited 0). The list applies to the treatment and the control,
+  is matched during parsing in the single streaming pass, and the minimum peak length
+  and maximum gap default to the mean fragment length of the whole input, as in MACS3.
+  Invalid combinations, an unreadable or empty list and an empty selection stop with
+  an error and no output. A call without the option is unchanged.
+- `--cells` on a call that is neither a FRAG peak call nor a projection is refused
+  instead of being ignored.
+- A fragments file that is gzip-compressed is read as such by its first bytes in the
+  loader of the diagnostic and `--out-prefix` outputs, whatever its name.
+
 - `--macs2`, `--macs-version 3.0.3` and `--macs-version 2.2.9.1` name the default mode;
   `--macs3` and `--macs-version 3.1.0` the other. Two modes in one command are refused.
 - In the default mode `-g hs`, `mm`, `ce` and `dm` stand for MACS2's sizes, and for

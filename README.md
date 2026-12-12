@@ -198,6 +198,42 @@ time through the `FragmentIterator` interface in
 [include/rapidmacs/fragments.h](include/rapidmacs/fragments.h), so they can come
 from a file or straight out of an array the host already holds.
 
+### Selecting cells on a fragments file
+
+`--barcodes PATH` keeps the fragments whose barcode (column 4) is listed in `PATH`, one
+barcode per line (plain or gzip; trailing whitespace and blank lines are ignored,
+duplicates count once). It is MACS3's `--barcodes`, and `--cells PATH` is an alias on
+`-f FRAG` peak calls. The list applies to the treatment and to a control. A fragment
+is tested while its line is parsed and an excluded one is dropped before anything
+stores it, so the call stays a single streaming pass and reads no more than a call
+without the option. Without the option nothing changes.
+
+```sh
+rapidmacs -f FRAG -g hs -q 0.05 --frag-pileup-max-count 1 \
+  -t atac_fragments.tsv.gz --barcodes cells.txt -n sample \
+  --macs3-frag-narrowpeak out/sample_peaks.narrowPeak \
+  --macs3-frag-summits out/sample_summits.bed
+```
+
+As in MACS3, the mean fragment length is taken from every row of the input before the
+selection, and it sets the minimum peak length and the maximum gap (both equal to its
+integer part) unless `--min-length` or `--max-gap` is given; the selected fragments
+give the pileup and the background. The call prints that length. (Without
+`--barcodes`, `-f FRAG` keeps its fixed defaults of 200 and 30.) The call stops with
+an error, and writes no output, if the list is empty or unreadable, if no fragment of
+the treatment or the control belongs to it, if the input has no barcode column (a
+three-column file or the seven-column Chromap bulk schema), or if `--barcodes` is given
+with another input format, with `--input-fragments`, with `--cells`, or with more than
+one `-t` or `-c` file. On `--input-fragments`, `--cells` keeps its meaning of an
+allow-list for the BED projection.
+
+With a control, the direction of the scaling (the treatment to the control, or the
+control to the treatment) depends on the treatment's total compared with twice the
+control's total. MACS3 compares the total of the treatment before the selection,
+RapidMACS the total of the selected fragments. The calls differ only when the
+selection moves the treatment across that threshold (the tests and the comparisons
+with MACS3 3.0.4 and 3.1.0 write the same files otherwise).
+
 ## Byte identity
 
 Byte-identical means that the narrowPeak and summit files have the same bytes

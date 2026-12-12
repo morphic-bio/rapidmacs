@@ -203,7 +203,8 @@ To project a fragments file into BED first:
 | Flag | Meaning |
 |---|---|
 | `--input-fragments PATH` | Fragments to project |
-| `--cells PATH` | Barcode allow-list |
+| `--barcodes PATH` | FRAG peak calls: keep only the fragments of the barcodes listed in PATH (MACS3's `--barcodes`); treatment and control |
+| `--cells PATH` | Barcode allow-list of the BED projection (`--input-fragments`); on `-f FRAG` peak calls, an alias of `--barcodes` |
 | `--barcode-group-tsv PATH` | Barcode-to-group table for per-group projection |
 | `--group-column NAME` | Group column when the table has a header |
 | `--macs-bed-out PATH` | Single-sample BED output |

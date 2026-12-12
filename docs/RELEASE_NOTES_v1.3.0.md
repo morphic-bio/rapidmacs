@@ -195,6 +195,15 @@ fields that the command line sets for each mode ([docs/api.md](api.md)).
 `--SPMR`, both false by default: `bedgraph_spmr`, and `bedgraph_spmr_macs2` for
 MACS2's values.
 
+## Barcode selection on fragment files
+
+`--barcodes PATH` (alias `--cells PATH` on `-f FRAG`) keeps the fragments of the listed
+barcodes on a fragments-file peak call, treatment and control, in the single streaming
+pass. The mean fragment length comes from the whole input, as in MACS3, and gives the
+default minimum peak length and maximum gap. The README section "Selecting cells on a
+fragments file" has the rules and the errors. Output was compared with MACS3 3.0.4 (default
+mode) and 3.1.0 (`--macs3`), see the test `tests/run_frag_barcodes.sh`.
+
 ## Checked
 
 - The first 24-thread run of each configuration and mode of the v1.2.6
