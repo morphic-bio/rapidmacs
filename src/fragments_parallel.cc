@@ -77,9 +77,12 @@ struct Batch {
   bool has_error = false;
   int64_t error_line = 0;  // 1-based within the batch
   std::string error_reason;
+  // With a selection by barcode: every well-formed row of the chunk, kept or
+  // not (see macs3::FragmentRowTotals).
+  int64_t rows = 0, row_bp = 0;
 };
 
-void ParseChunk(Chunk* chunk, Batch* batch) {
+void ParseChunk(Chunk* chunk, Batch* batch, const BarcodeSet* barcodes) {
   char* p = chunk->data.data();
   char* const end = p + chunk->len;
   *end = '\0';
@@ -107,13 +110,19 @@ void ParseChunk(Chunk* chunk, Batch* batch) {
     }
     ParsedFragmentLine parsed;
     const char* reason = nullptr;
-    const LineStatus status = ParseFragmentLine(line, len, &parsed, &reason);
+    const LineStatus status =
+        ParseFragmentLine(line, len, &parsed, &reason, barcodes != nullptr);
     if (status == LineStatus::kSkip) continue;
     if (status == LineStatus::kError) {
       batch->has_error = true;
       batch->error_line = batch->n_lines;
       batch->error_reason = reason;
       return;
+    }
+    if (barcodes != nullptr) {
+      ++batch->rows;
+      batch->row_bp += static_cast<int64_t>(parsed.end) - parsed.start;
+      if (!barcodes->Contains(parsed.barcode, parsed.barcode_len)) continue;
     }
     if (last_id < 0 || batch->names[last_id] != parsed.chrom) {
       auto it = index.find(parsed.chrom);
@@ -135,8 +144,9 @@ void ParseChunk(Chunk* chunk, Batch* batch) {
 
 class BgzfParallelFragmentIterator final : public FragmentIterator {
  public:
-  BgzfParallelFragmentIterator(const std::string& path, int threads)
-      : path_(path) {
+  BgzfParallelFragmentIterator(const std::string& path, int threads,
+                               const BarcodeSet* barcodes)
+      : path_(path), barcodes_(barcodes) {
     fp_ = bgzf_open(path.c_str(), "r");
     if (fp_ == nullptr) {
       error_ = "failed to open fragments file: " + path;
@@ -166,6 +176,12 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
   }
 
   std::string InputPath() const override { return path_; }
+
+  bool RowTotals(FragmentRowTotals* totals) const override {
+    if (barcodes_ == nullptr) return false;
+    *totals = totals_;
+    return true;
+  }
 
   bool Next(FragmentRecord* out) override {
     if (cursor_ >= delivered_.size()) {
@@ -217,6 +233,8 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
         pending_reason_ = batch.error_reason;
       }
       base_line_ += batch.n_lines;
+      totals_.rows += batch.rows;
+      totals_.row_bp += batch.row_bp;
       if (batch.recs.empty()) continue;
       // Global ids in first-seen order: every name in this batch belongs to a
       // record delivered here, and earlier batches were interned first.
@@ -304,7 +322,7 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
         queue_.pop_front();
       }
       Batch batch;
-      ParseChunk(&chunk, &batch);
+      ParseChunk(&chunk, &batch, barcodes_);
       std::vector<char>().swap(chunk.data);
       {
         std::lock_guard<std::mutex> lock(mu_);
@@ -346,6 +364,8 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
   }
 
   std::string path_;
+  const BarcodeSet* barcodes_ = nullptr;
+  FragmentRowTotals totals_;
   BGZF* fp_ = nullptr;
   uint64_t max_in_flight_ = 0;
 
@@ -377,9 +397,9 @@ class BgzfParallelFragmentIterator final : public FragmentIterator {
 }  // namespace
 
 std::unique_ptr<FragmentIterator> OpenBgzfParallelFragmentIterator(
-    const std::string& path, int threads) {
+    const std::string& path, int threads, const BarcodeSet* barcodes) {
   std::unique_ptr<BgzfParallelFragmentIterator> it(
-      new BgzfParallelFragmentIterator(path, threads));
+      new BgzfParallelFragmentIterator(path, threads, barcodes));
   if (!it->Error().empty()) return std::unique_ptr<FragmentIterator>();
   return std::unique_ptr<FragmentIterator>(it.release());
 }

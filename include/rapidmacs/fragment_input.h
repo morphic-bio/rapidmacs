@@ -53,6 +53,16 @@ struct FragmentInputStats {
 bool LoadFragmentsFromTsv(
     const std::string& path, std::vector<ChromFragments>* by_chrom);
 
+// As above, keeping only the rows whose barcode (column 4) is in `barcodes`
+// (null keeps all). With a selection, *all_rows (if given) receives the rows
+// of the file and the sum of their lengths before it, which MACS3 takes its
+// fragment length from, and *error says why a read failed: a row of the
+// seven-column Chromap bulk schema, which has no barcode, or no row selected.
+bool LoadFragmentsFromTsv(
+    const std::string& path, std::vector<ChromFragments>* by_chrom,
+    const macs3::BarcodeSet* barcodes, macs3::FragmentRowTotals* all_rows,
+    std::string* error);
+
 // MACS3 `-f BAMPE` reader. Keeps one record for each properly paired primary
 // template (read 1), including alignments marked duplicate, then applies a
 // MACS3-style coordinate duplicate cap. `max_duplicates` is -1 for all or a

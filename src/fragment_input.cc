@@ -215,7 +215,17 @@ bool ReadTextLines(const std::string& path, ProcessLine process_line) {
 
 bool LoadFragmentsFromTsv(const std::string& path,
                           std::vector<ChromFragments>* by_chrom) {
+  return LoadFragmentsFromTsv(path, by_chrom, nullptr, nullptr, nullptr);
+}
+
+bool LoadFragmentsFromTsv(const std::string& path,
+                          std::vector<ChromFragments>* by_chrom,
+                          const macs3::BarcodeSet* barcodes,
+                          macs3::FragmentRowTotals* all_rows,
+                          std::string* error) {
   by_chrom->clear();
+  if (all_rows) *all_rows = macs3::FragmentRowTotals();
+  bool no_barcode_column = false;
   std::unordered_map<std::string, size_t> index_of;
   const bool use_gz = path.size() >= 3 && path.compare(path.size() - 3, 3, ".gz") == 0;
   gzFile gz = nullptr;
@@ -249,6 +259,10 @@ bool LoadFragmentsFromTsv(const std::string& path,
     int32_t start = 0, end = 0, dups = 1;
     size_t count_column = 4;
     if (fields.size() == 7) {
+      if (barcodes != nullptr) {
+        no_barcode_column = true;  // column 4 is a name in this schema
+        return;
+      }
       int32_t mapq = 0;
       if (fields[3] != "N" ||
           !ParseInt32(fields[4].c_str(), &mapq) || mapq < 0 || mapq > 60 ||
@@ -267,6 +281,14 @@ bool LoadFragmentsFromTsv(const std::string& path,
     }
     if (dups == 0) {
       return;
+    }
+    if (barcodes != nullptr) {
+      // Counted for MACS3's fragment length whether or not it is selected.
+      if (all_rows) {
+        ++all_rows->rows;
+        all_rows->row_bp += static_cast<int64_t>(end) - start;
+      }
+      if (!barcodes->Contains(fields[3].data(), fields[3].size())) return;
     }
     const std::string& chrom = fields[0];
     size_t c = 0;
@@ -307,7 +329,18 @@ bool LoadFragmentsFromTsv(const std::string& path,
       process_line(line);
     }
   }
+  if (no_barcode_column) {
+    if (error)
+      *error = path + ": a row has no barcode column (column 4); selecting by barcode needs a "
+                      "barcoded fragment file (chrom, start, end, barcode, count)";
+    by_chrom->clear();
+    return false;
+  }
   if (by_chrom->empty()) {
+    if (error && barcodes != nullptr)
+      *error = "no fragment of " + path + " belongs to the " + std::to_string(barcodes->size()) +
+               " barcodes of " + barcodes->path() + " (" +
+               std::to_string(all_rows ? all_rows->rows : 0) + " fragment rows read)";
     return false;
   }
   for (auto& ch : *by_chrom) {

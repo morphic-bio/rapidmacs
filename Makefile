@@ -84,6 +84,7 @@ BINDIR = bin
 LIB_SOURCES = \
     src/bam_stream_peaks.cc \
     src/bampe_stream.cc \
+    src/barcode_set.cc \
     src/bdgpeakcall.cc \
     src/binned_signal.cc \
     src/call_peaks.cc \

@@ -59,7 +59,12 @@ void Usage() {
          "  --SPMR     With -B, write both tracks as signal per million reads: the values of\n"
          "             MACS2 by default and of MACS3 with --macs3 (they differ in the last digit).\n"
          "  --input-fragments PATH  Project fragments to Signac/MACS BED input\n"
-         "  --cells PATH   Optional barcode allow-list for --input-fragments\n"
+         "  --barcodes PATH  FRAG peak calls: keep only the fragments whose barcode (column 4) is\n"
+         "                listed in PATH, one barcode per line (MACS3's --barcodes). Applies to -t\n"
+         "                and -c; the peak length and gap default to MACS3's, from the mean\n"
+         "                fragment length of the whole file before the selection\n"
+         "  --cells PATH   With --input-fragments: optional barcode allow-list of the Signac BED\n"
+         "                projection. On FRAG input without it: the same as --barcodes\n"
          "  --barcode-group-tsv PATH  Optional barcode/group table for per-group BED projection\n"
          "  --group-column NAME  Group column when --barcode-group-tsv has a header\n"
          "  --macs-profile signac-atac  Resolve BED callpeak defaults: BED, --nomodel,\n"
@@ -176,7 +181,8 @@ std::string UpperAscii(std::string s) {
 bool LoadInput(const std::string& format, const std::string& path,
                std::vector<chromap::peaks::ChromFragments>* out,
                chromap::peaks::FragmentInputStats* stats,
-               int num_threads, int max_duplicates) {
+               int num_threads, int max_duplicates,
+               const macs3::BarcodeSet* barcodes = nullptr, std::string* error = nullptr) {
   if (format == "BAMPE") {
     return chromap::peaks::LoadFragmentsFromBampe(path, out, stats,
                                                    num_threads, max_duplicates);
@@ -186,7 +192,8 @@ bool LoadInput(const std::string& format, const std::string& path,
                                                    max_duplicates);
   }
   if (format == "FRAG") {
-    const bool ok = chromap::peaks::LoadFragmentsFromTsv(path, out);
+    macs3::FragmentRowTotals all_rows;
+    const bool ok = chromap::peaks::LoadFragmentsFromTsv(path, out, barcodes, &all_rows, error);
     if (stats) {
       *stats = chromap::peaks::FragmentInputStats();
       for (const chromap::peaks::ChromFragments& ch : *out) {
@@ -199,6 +206,12 @@ bool LoadInput(const std::string& format, const std::string& path,
           stats->fragment_bp_parsed +=
               static_cast<int64_t>(f.end - f.start) * f.count;
         }
+      }
+      // With a selection by barcode the rows that were not kept still count
+      // toward MACS3's fragment length.
+      if (barcodes != nullptr) {
+        stats->rows_parsed = all_rows.rows;
+        stats->row_bp_parsed = all_rows.row_bp;
       }
     }
     return ok;
@@ -217,7 +230,7 @@ bool LoadTreatmentAndControl(
     chromap::peaks::FragmentInputStats* treatment_stats,
     std::vector<chromap::peaks::ChromFragments>* control_chs,
     chromap::peaks::FragmentInputStats* control_stats, int num_threads,
-    int max_duplicates) {
+    int max_duplicates, const macs3::BarcodeSet* barcodes = nullptr) {
   if (format == "BAMPE" && !control.empty()) {
     std::vector<std::vector<chromap::peaks::ChromFragments>> loaded;
     std::vector<chromap::peaks::FragmentInputStats> stats;
@@ -245,15 +258,18 @@ bool LoadTreatmentAndControl(
     }
     return true;
   }
+  std::string load_error;
   if (!LoadInput(format, input, chs, treatment_stats, num_threads,
-                 max_duplicates)) {
-    std::cerr << "Failed to read input: " << input << "\n";
+                 max_duplicates, barcodes, &load_error)) {
+    std::cerr << "Failed to read input: " << input
+              << (load_error.empty() ? "" : "\n" + load_error) << "\n";
     return false;
   }
   if (!control.empty() &&
       !LoadInput(format, control, control_chs, control_stats, num_threads,
-                 max_duplicates)) {
-    std::cerr << "Failed to read control: " << control << "\n";
+                 max_duplicates, barcodes, &load_error)) {
+    std::cerr << "Failed to read control: " << control
+              << (load_error.empty() ? "" : "\n" + load_error) << "\n";
     return false;
   }
   return true;
@@ -472,6 +488,7 @@ int main(int argc, char** argv) {
   std::string input_format = "FRAG";
   std::string input_fragments;
   std::string cells_path;
+  std::string barcodes_path;
   std::string barcode_group_tsv;
   std::string group_column;
   std::string macs_profile;
@@ -658,6 +675,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       cells_path = argv[++i];
+    } else if (a == "--barcodes") {
+      if (i + 1 >= argc) {
+        std::cerr << "Missing value for " << a << "\n";
+        return 2;
+      }
+      barcodes_path = argv[++i];
     } else if (a == "--barcode-group-tsv") {
       if (i + 1 >= argc) {
         std::cerr << "Missing value for " << a << "\n";
@@ -1192,6 +1215,57 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
+  // Selection of fragments by cell barcode on a FRAG peak call. --barcodes is
+  // MACS3's option. --cells is the allow-list of the Signac BED projection
+  // (--input-fragments) and, on FRAG input without that projection, an alias of
+  // --barcodes. Neither is ever dropped silently.
+  {
+    const bool bed_anchor =
+        !macs_profile.empty() || !input_fragments.empty() || !barcode_group_tsv.empty() ||
+        !group_column.empty() || !macs_input_format.empty() || !macs_bed_input.empty() ||
+        !macs_bed_out.empty() || !macs_bed_out_dir.empty() || !macs_bed_peaks_out.empty() ||
+        !macs_bed_summits_out.empty() || !macs_bed_summary.empty() ||
+        !macs_bed_treat_bdg.empty() || !macs_bed_lambda_bdg.empty() || !macs_bed_ppois_bdg.empty();
+    if (!barcodes_path.empty() && !cells_path.empty()) {
+      std::cerr << "--barcodes and --cells both name an allow-list of barcodes; give one of them\n";
+      return 2;
+    }
+    if (!barcodes_path.empty()) {
+      if (input_format != "FRAG") {
+        std::cerr << "--barcodes selects fragments by the barcode in column 4 of a FRAG input "
+                     "(-f FRAG); it cannot be used with -f " << input_format << "\n";
+        return 2;
+      }
+      if (bed_anchor) {
+        std::cerr << "--barcodes belongs to FRAG peak calling; with --input-fragments (the "
+                     "Signac BED projection) the allow-list is --cells, and the single-end BED "
+                     "options take no barcodes\n";
+        return 2;
+      }
+    } else if (!cells_path.empty() && input_fragments.empty()) {
+      if (input_format == "FRAG" && !bed_anchor) {
+        barcodes_path = cells_path;  // the alias
+        cells_path.clear();
+      } else {
+        std::cerr << "--cells is the barcode allow-list of the Signac BED projection "
+                     "(--input-fragments FILE --cells LIST) and, on FRAG input, an alias of "
+                     "--barcodes (-f FRAG -t FILE --cells LIST); it was given with neither, so "
+                     "it would select nothing\n";
+        return 2;
+      }
+    }
+    if (!barcodes_path.empty()) {
+      if (treatment_files.empty()) {
+        std::cerr << "--barcodes selects fragments of the treatment: give it with -t FILE\n";
+        return 2;
+      }
+      if (treatment_files.size() > 1 || control_files.size() > 1) {
+        std::cerr << "--barcodes takes one FRAG file per role: give one -t file and at most "
+                     "one -c file\n";
+        return 2;
+      }
+    }
+  }
   // MACS accepts --SPMR without -B and writes no track.
   if (bedgraph_spmr && !bedgraph) std::cerr << "[RapidMACS] --SPMR has no effect without -B\n";
   if (bedgraph) {
@@ -1578,6 +1652,15 @@ int main(int argc, char** argv) {
       }
     }
     if (!wants_call) {
+      // Nothing was asked of the projection or of a BED call. The FRAG outputs
+      // are not written here, so a command that names them has not been run.
+      if (!macs3_frag_narrowpeak_out.empty() || !macs3_frag_summits_out.empty() ||
+          !out_prefix.empty()) {
+        std::cerr << "--out-prefix, --macs3-frag-narrowpeak and --macs3-frag-summits are written "
+                     "by FRAG, BAMPE and BEDPE peak calls, not by the BED projection options "
+                     "given here (--input-fragments, --macs-bed-*); nothing was written\n";
+        return 2;
+      }
       return 0;
     }
     if (grouped) {
@@ -1819,6 +1902,11 @@ int main(int argc, char** argv) {
     Usage();
     return 2;
   }
+  if (!barcodes_path.empty() && (!need_fragment_input || !bdgpeakcall_input.empty())) {
+    std::cerr << "--barcodes selects fragments of a peak call, and none was asked for: give "
+                 "--macs3-frag-narrowpeak and --macs3-frag-summits (or --out-prefix)\n";
+    return 2;
+  }
   if (input.empty() && !bdgpeakcall_pair) {
     Usage();
     return 2;
@@ -1905,6 +1993,26 @@ int main(int argc, char** argv) {
       return 0;
     }
   }
+  // The barcode allow-list, read once into an immutable hash table that every
+  // reader thread shares. MACS3 decides the peak length and gap from the whole
+  // file, before it selects: when they were not given, they follow it here.
+  std::unique_ptr<const macs3::BarcodeSet> barcode_set;
+  if (!barcodes_path.empty()) {
+    std::string berr, bwarn;
+    barcode_set = macs3::BarcodeSet::Load(barcodes_path, &berr, &bwarn);
+    if (!barcode_set) {
+      std::cerr << berr << "\n";
+      return 2;
+    }
+    if (!bwarn.empty()) std::cerr << "[RapidMACS] warning: " << bwarn << "\n";
+    std::cerr << "[RapidMACS] barcodes: " << barcode_set->size() << " distinct from "
+              << barcode_set->lines() << " lines of " << barcodes_path << "; selecting the "
+              << (control.empty() ? "treatment" : "treatment and the control") << "\n";
+    if (!min_length_explicit) auto_min_length = true;
+    if (!max_gap_explicit) auto_max_gap = true;
+  }
+  const macs3::BarcodeSet* const barcodes = barcode_set.get();
+
   // Streaming fast path: when only narrowPeak is requested (no diagnostic
   // bedGraph emission, no MACS3-style FRAG narrowPeak, no profile-stages
   // accounting), drain the fragments file through StreamingPeakCaller without
@@ -1916,7 +2024,7 @@ int main(int argc, char** argv) {
       frag_lambda_bdg.empty() && frag_score_ppois_bdg.empty() &&
       frag_score_fe_bdg.empty() && !need_macs3_frag_np && !profile_coll;
   if (can_stream) {
-    auto it = macs3::OpenFileFragmentIterator(input);
+    auto it = macs3::OpenFileFragmentIterator(input, 1, barcodes);
     if (!it || !it->Error().empty()) {
       std::cerr << "Failed to open fragments: " << input;
       if (it && !it->Error().empty()) std::cerr << ": " << it->Error();
@@ -1936,6 +2044,13 @@ int main(int argc, char** argv) {
     macs3::StreamingStats stream_stats;
     if (!scc.CallPeaks(*it, &all, &serr, &stream_stats)) {
       std::cerr << "fragments stream error: " << serr << "\n";
+      return 1;
+    }
+    if (barcodes != nullptr && stream_stats.fragments_consumed == 0) {
+      macs3::FragmentRowTotals t;
+      it->RowTotals(&t);
+      std::cerr << chromap::peaks::NoSelectedFragmentsMessage(*barcodes, "treatment", t.rows)
+                << "\n";
       return 1;
     }
     if (min_peak_bp > 0 || min_summit_cuts > 0) {
@@ -1998,6 +2113,9 @@ int main(int argc, char** argv) {
     pr.qvalue_cutoff = macs3_frag_qvalue;
     pr.min_length = bdgpeakcall_min_len;
     pr.max_gap = bdgpeakcall_max_gap;
+    pr.barcodes = barcodes;
+    pr.min_length_from_rows = barcodes != nullptr && auto_min_length;
+    pr.max_gap_from_rows = barcodes != nullptr && auto_max_gap;
     pr.frag_pileup_max_count = frag_pileup_max_count;
     pr.macs3_uint8_counts = frag_pileup_macs3_uint8;
     pr.byte_parity_summits = macs3_frag_summit_parity;
@@ -2037,7 +2155,7 @@ int main(int argc, char** argv) {
       }
       return 0;
     }
-    auto it = macs3::OpenFileFragmentIterator(input, peak_caller_threads);
+    auto it = macs3::OpenFileFragmentIterator(input, peak_caller_threads, barcodes);
     if (!it || !it->Error().empty()) {
       std::cerr << "Failed to open fragments: " << input;
       if (it && !it->Error().empty()) std::cerr << ": " << it->Error();
@@ -2063,7 +2181,7 @@ int main(int argc, char** argv) {
       const std::string sweep_err = err;
       err.clear();
       auto fallback =
-          macs3::OpenFileFragmentIterator(input, peak_caller_threads);
+          macs3::OpenFileFragmentIterator(input, peak_caller_threads, barcodes);
       if (!fallback || !fallback->Error().empty()) {
         std::cerr << "[rapidmacs] sweep failed (" << sweep_err
                   << "); fallback re-open failed";
@@ -2170,6 +2288,7 @@ int main(int argc, char** argv) {
     options.macs3_uint8_counts = frag_pileup_macs3_uint8;
     options.cap = frag ? -1 : max_duplicates;
     options.threads = peak_caller_threads;
+    options.barcodes = frag ? barcodes : nullptr;
     options.windows.treatment_local = control.empty() && !macs_no_lambda;
     options.windows.slocal = frag_lambda_slocal;
     options.windows.llocal = frag_lambda_llocal;
@@ -2220,8 +2339,12 @@ int main(int argc, char** argv) {
         length_count = treatment_totals.back().count;
       }
       if (!length_count) {
-        std::cerr << "No usable fragments for the treatment mean in "
-                  << unsorted_message(treatment_files) << "\n";
+        if (barcodes != nullptr && frag)
+          std::cerr << chromap::peaks::NoSelectedFragmentsMessage(
+                           *barcodes, "treatment", treatment_counts.stats.rows_parsed) << "\n";
+        else
+          std::cerr << "No usable fragments for the treatment mean in "
+                    << unsorted_message(treatment_files) << "\n";
         return 1;
       }
       if (frag) {
@@ -2238,6 +2361,12 @@ int main(int argc, char** argv) {
       }
       if (!control_files.empty())
         status = read_text(control_files, true, &control_counts, &control_totals);
+      if (status == 0 && barcodes != nullptr && frag && !control_files.empty() &&
+          control_counts.stats.fragments_parsed == 0) {
+        std::cerr << chromap::peaks::NoSelectedFragmentsMessage(
+                         *barcodes, "control", control_counts.stats.rows_parsed) << "\n";
+        return 1;
+      }
     }
     if (status == 1) {
       std::cerr << error << "\n";
@@ -2285,7 +2414,7 @@ int main(int argc, char** argv) {
     if (!LoadTreatmentAndControl(input_format, input, control, &chs,
                                  &treatment_stats, &control_chs,
                                  &control_stats, peak_caller_threads,
-                                 max_duplicates)) return 1;
+                                 max_duplicates, barcodes)) return 1;
     if (profile_coll) {
       const auto end = chromap::peaks::StageProfileCollector::Now();
       for (const auto& ch : chs) profile_frags += ch.frags.size();
@@ -2319,6 +2448,11 @@ int main(int argc, char** argv) {
       std::max<int32_t>(1, static_cast<int32_t>(treatment_fragment_length));
   if (auto_min_length) bdgpeakcall_min_len = macs_default_peak_geometry;
   if (auto_max_gap) bdgpeakcall_max_gap = macs_default_peak_geometry;
+  if (barcodes != nullptr && (auto_min_length || auto_max_gap))
+    std::fprintf(stderr,
+                 "[RapidMACS] fragment length of all rows before the barcode selection: %.9g bp"
+                 " (MACS3's d); minimum peak length %d, maximum gap %d\n",
+                 treatment_fragment_length, bdgpeakcall_min_len, bdgpeakcall_max_gap);
   if (!control.empty() &&
       treatment_fragment_length > static_cast<double>(frag_lambda_llocal)) {
     std::cerr << "Treatment mean fragment length (" << treatment_fragment_length

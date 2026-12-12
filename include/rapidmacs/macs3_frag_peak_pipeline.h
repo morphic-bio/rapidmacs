@@ -35,6 +35,21 @@ struct Macs3FragPeakPipelineParams {
   bool macs3_float_score_math = true;
   int32_t min_length = 200;
   int32_t max_gap = 30;
+  // FRAG input read by the iterator, piece and text entry points: keep only the
+  // fragments whose barcode (column 4) is in this set; null keeps all. The set
+  // must outlive the call. The reader applies it (the iterator the caller
+  // passes must have been opened with the same set); the entry points use it
+  // to refuse a selection that leaves no fragment, and to report it.
+  const macs3::BarcodeSet* barcodes = nullptr;
+  // With a selection by barcode, MACS3 takes the fragment length d from every
+  // row of the file, as it is before the selection, and uses it for the
+  // default minimum peak length and maximum gap, while the pileup and the
+  // background come from the selected fragments only. These two flags ask for
+  // that default: the entry points that read the file replace min_length or
+  // max_gap by that length (int32 of the float32 mean, at least 1) after
+  // reading it. Leave them false where the value was given.
+  bool min_length_from_rows = false;
+  bool max_gap_from_rows = false;
   // MACS3 --max-count: applies to all count uses, including summit
   // endpoint multiplicities; 0 disables the cap.
   int32_t frag_pileup_max_count = 0;
@@ -113,6 +128,22 @@ struct Macs3FragPeakPipelinePaths {
 
 // -log10(p) cutoff for bdgpeakcall on the ppois score track (MACS3 -p 1e-5 → 5).
 float BdgPeakCallCutoffFromPValue(double p_value);
+
+// The mean fragment length MACS3 takes from a fragment file: the float32 total
+// of the lengths of the rows, whatever their counts, divided by the number of
+// rows in float32. Zero when there are no rows.
+double MeanFragmentLengthOfRows(int64_t rows, int64_t row_bp);
+
+// A copy of `params` whose min_length and max_gap are the mean length above
+// (truncated, at least 1) where min_length_from_rows or max_gap_from_rows asks
+// for it. Returns false when `rows` is zero and a flag asks.
+bool ResolveRowGeometry(const Macs3FragPeakPipelineParams& params, int64_t rows,
+                        int64_t row_bp, Macs3FragPeakPipelineParams* resolved);
+
+// The error for a selection by barcode that kept no fragment of `role`
+// ("treatment" or "control").
+std::string NoSelectedFragmentsMessage(const macs3::BarcodeSet& barcodes, const char* role,
+                                       int64_t rows);
 
 // Fragment-span pileup, control_lambda, ppois score, then narrowPeak + summits.
 // keep_intermediates_dir: if non-empty, writes treat/lambda/ppois bedGraphs there

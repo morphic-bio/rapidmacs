@@ -1767,6 +1767,13 @@ bool StreamSortedFragmentTracks(macs3::FragmentIterator& iter,
     *error = iter.Error();
     return false;
   }
+  // With a selection by barcode the iterator counts every row it read, kept or
+  // not: MACS3's fragment length comes from all of them.
+  macs3::FragmentRowTotals totals;
+  if (iter.RowTotals(&totals)) {
+    out->stats.rows_parsed = totals.rows;
+    out->stats.row_bp_parsed = totals.row_bp;
+  }
   return !ring || ring->Finish(error);
 }
 
@@ -1921,9 +1928,17 @@ bool ReadFragmentPieces(const std::string& path, int threads,
         if (got < -1) throw std::runtime_error("BGZF read error in fragment piece");
         macs3::internal::ParsedFragmentLine rec;
         const char* reason = nullptr;
-        const auto status = macs3::internal::ParseFragmentLine(line.s.s, line.s.l, &rec, &reason);
+        const auto status = macs3::internal::ParseFragmentLine(line.s.s, line.s.l, &rec, &reason,
+                                                               params.barcodes != nullptr);
         if (status == macs3::internal::LineStatus::kSkip) continue;
         if (status == macs3::internal::LineStatus::kError) throw std::runtime_error(reason);
+        if (params.barcodes != nullptr) {
+          // Every row counts toward MACS3's fragment length; only the selected
+          // ones go on, before the order and chromosome checks below.
+          ++file.stats.rows_parsed;
+          file.stats.row_bp_parsed += int64_t(rec.end) - rec.start;
+          if (!params.barcodes->Contains(rec.barcode, rec.barcode_len)) continue;
+        }
         if (active < 0 || name != rec.chrom) {
           const int32_t tid = table->Intern(rec.chrom);
           if (!seen.insert(tid).second) {
@@ -2003,6 +2018,8 @@ bool ReadFragmentPieces(const std::string& path, int threads,
   for (auto& piece : pieces) {
     auto& x = piece.tracks;
     out->stats.records_read += x.stats.records_read;
+    out->stats.rows_parsed += x.stats.rows_parsed;
+    out->stats.row_bp_parsed += x.stats.row_bp_parsed;
     out->stats.fragments_retained += x.stats.fragments_retained;
     out->released_coordinates += x.released_coordinates;
     out->retained_bp += x.retained_bp;
@@ -2224,7 +2241,8 @@ class TextFragmentParser {
     line_.assign(b, size_t(e - b));
     macs3::internal::ParsedFragmentLine rec;
     const char* reason = nullptr;
-    const auto status = macs3::internal::ParseFragmentLine(&line_[0], line_.size(), &rec, &reason);
+    const auto status = macs3::internal::ParseFragmentLine(&line_[0], line_.size(), &rec, &reason,
+                                                           options_.barcodes != nullptr);
     if (status == macs3::internal::LineStatus::kSkip) return 0;
     if (status == macs3::internal::LineStatus::kError)
       throw std::runtime_error(path_ + ": " + reason);
@@ -2233,6 +2251,11 @@ class TextFragmentParser {
     const int32_t raw = int32_t(rec.count);
     ++stats_->rows;
     stats_->row_bases += int64_t(rec.end) - rec.start;
+    // A row that is not selected is counted above, for MACS3's fragment length,
+    // and goes no further.
+    if (options_.barcodes != nullptr &&
+        !options_.barcodes->Contains(rec.barcode, rec.barcode_len))
+      return 0;
     int32_t w = raw;
     if (options_.frag_max_count > 0) w = std::min(w, options_.frag_max_count);
     if (options_.macs3_uint8_counts) w = uint8_t(w);

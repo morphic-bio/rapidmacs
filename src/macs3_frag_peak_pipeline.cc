@@ -124,6 +124,44 @@ float BdgPeakCallCutoffFromPValue(double p_value) {
   return static_cast<float>(-std::log10(p_value));
 }
 
+double MeanFragmentLengthOfRows(int64_t rows, int64_t row_bp) {
+  if (rows <= 0) return 0.0;
+  return static_cast<float>(static_cast<float>(row_bp) / static_cast<float>(rows));
+}
+
+bool ResolveRowGeometry(const Macs3FragPeakPipelineParams& params, int64_t rows,
+                        int64_t row_bp, Macs3FragPeakPipelineParams* resolved) {
+  *resolved = params;
+  if (!params.min_length_from_rows && !params.max_gap_from_rows) return true;
+  if (rows <= 0) return false;
+  const int32_t d =
+      std::max<int32_t>(1, static_cast<int32_t>(MeanFragmentLengthOfRows(rows, row_bp)));
+  if (params.min_length_from_rows) resolved->min_length = d;
+  if (params.max_gap_from_rows) resolved->max_gap = d;
+  std::fprintf(stderr,
+               "[RapidMACS] fragment length of all %lld rows before the barcode selection: %.9g bp"
+               " (MACS3's d); minimum peak length %d, maximum gap %d\n",
+               static_cast<long long>(rows), MeanFragmentLengthOfRows(rows, row_bp),
+               resolved->min_length, resolved->max_gap);
+  resolved->min_length_from_rows = resolved->max_gap_from_rows = false;
+  return true;
+}
+
+std::string NoSelectedFragmentsMessage(const macs3::BarcodeSet& barcodes, const char* role,
+                                       int64_t rows) {
+  std::string m = "No fragment of the ";
+  m += role;
+  if (rows > 0)
+    m += " belongs to the " + std::to_string(barcodes.size()) + " barcode" +
+         (barcodes.size() == 1 ? "" : "s") + " of " + barcodes.path() + " (" +
+         std::to_string(rows) + " fragment rows read)";
+  else
+    m += " input holds a fragment row";
+  m += "; nothing was written. Check that the barcodes are written as in column 4 of the "
+       "fragments file (for example with or without the -1 suffix)";
+  return m;
+}
+
 bool RunMacs3FragPeakPipelineFromFragments(
     std::vector<ChromFragments>* by_chrom,
     const Macs3FragPeakPipelineParams& params,
@@ -633,7 +671,7 @@ bool RunMacs3FragPeakPipelineFromIterator(
     const std::string& keep_intermediates_dir,
     const std::string& work_dir_parent, std::string* work_dir_used,
     std::string* error_message, StageProfileCollector* stage_profile) {
-  auto fail = [&](const char* msg) {
+  auto fail = [&](const std::string& msg) {
     if (error_message) *error_message = msg;
     return false;
   };
@@ -694,8 +732,16 @@ bool RunMacs3FragPeakPipelineFromIterator(
                           0, "in_memory_events");
   }
 
+  Macs3FragPeakPipelineParams resolved;
+  macs3::FragmentRowTotals totals;
+  const bool counted = iter.RowTotals(&totals);
+  if (params.barcodes != nullptr && n_frag_rows == 0)
+    return fail(NoSelectedFragmentsMessage(*params.barcodes, "treatment", totals.rows));
+  if (!ResolveRowGeometry(params, counted ? totals.rows : 0, counted ? totals.row_bp : 0, &resolved))
+    return fail("the mean fragment length of the input is not known");
+
   return RunMacs3FragPeakPipelineFromWorkspace(
-      &workspace, params, user_paths, narrowpeak_out, summits_out,
+      &workspace, resolved, user_paths, narrowpeak_out, summits_out,
       keep_intermediates_dir, work_dir_parent, work_dir_used, error_message,
       stage_profile);
 }
@@ -714,7 +760,18 @@ bool RunMacs3FragPeakPipelineFromFragmentPieces(
     stage_profile->Record("stream_fragment_runs", start, StageProfileCollector::Now(),
                           tracks.stats.records_read, tracks.chroms.size(), 0,
                           "weighted_integer_runs_in_pieces");
-  *ok = CallBamStreamPeaks(&tracks, nullptr, params, narrowpeak_out, summits_out, stage_profile,
+  if (params.barcodes != nullptr && tracks.stats.records_read <= 0) {
+    if (error_message)
+      *error_message = NoSelectedFragmentsMessage(*params.barcodes, "treatment",
+                                                  tracks.stats.rows_parsed);
+    return true;  // read and refused: the caller must not read the file again
+  }
+  Macs3FragPeakPipelineParams resolved;
+  if (!ResolveRowGeometry(params, tracks.stats.rows_parsed, tracks.stats.row_bp_parsed, &resolved)) {
+    if (error_message) *error_message = "the mean fragment length of the input is not known";
+    return true;
+  }
+  *ok = CallBamStreamPeaks(&tracks, nullptr, resolved, narrowpeak_out, summits_out, stage_profile,
                            &err);
   if (!*ok && error_message) *error_message = err;
   return true;
@@ -748,18 +805,24 @@ bool RunMacs3FragPeakPipelineFromSortedIterator(
     stage_profile->Record("stream_fragment_runs", start, StageProfileCollector::Now(),
                           tracks.stats.records_read, tracks.chroms.size(), 0,
                           "weighted_integer_runs");
+  if (params.barcodes != nullptr && tracks.stats.records_read <= 0)
+    return fail(NoSelectedFragmentsMessage(*params.barcodes, "treatment",
+                                           tracks.stats.rows_parsed));
+  Macs3FragPeakPipelineParams resolved;
+  if (!ResolveRowGeometry(params, tracks.stats.rows_parsed, tracks.stats.row_bp_parsed, &resolved))
+    return fail("the mean fragment length of the input is not known");
   if (shared_scorer) {
     if (work_dir_used) work_dir_used->clear();
-    if (!CallBamStreamPeaks(&tracks, nullptr, params, narrowpeak_out, summits_out, stage_profile,
+    if (!CallBamStreamPeaks(&tracks, nullptr, resolved, narrowpeak_out, summits_out, stage_profile,
                             &err))
       return fail(err);
     return true;
   }
   Macs3FragPeakWorkspace workspace;
-  if (!BuildBamStreamTracks(tracks, nullptr, params, &workspace))
+  if (!BuildBamStreamTracks(tracks, nullptr, resolved, &workspace))
     return fail("failed to scale sorted fragment runs");
   tracks = BamStreamTracks();
-  return RunMacs3FragPeakPipelineFromWorkspace(&workspace, params, user_paths, narrowpeak_out,
+  return RunMacs3FragPeakPipelineFromWorkspace(&workspace, resolved, user_paths, narrowpeak_out,
                                                summits_out, keep_intermediates_dir, work_dir_parent,
                                                work_dir_used, error_message, stage_profile, true);
 }

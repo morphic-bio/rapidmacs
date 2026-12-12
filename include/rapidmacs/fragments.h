@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "rapidmacs/barcode_set.h"
+
 namespace macs3 {
 
 struct FragmentRecord {
@@ -14,6 +16,14 @@ struct FragmentRecord {
   int32_t start = 0;
   int32_t end = 0;
   uint32_t count = 1;
+};
+
+// The rows a fragments file holds, counted before any selection by barcode:
+// every well-formed row, and the sum of their lengths (end - start), without
+// their counts. MACS3 takes its fragment length from these.
+struct FragmentRowTotals {
+  int64_t rows = 0;
+  int64_t row_bp = 0;
 };
 
 class FragmentIterator {
@@ -41,6 +51,15 @@ class FragmentIterator {
 
   // The file this iterator reads, or empty when it reads none.
   virtual std::string InputPath() const { return std::string(); }
+
+  // Rows read so far, whether or not a selection by barcode kept them (see
+  // FragmentRowTotals). Complete once Next()/NextBatch() has returned false.
+  // False when this iterator does not count them: only an iterator opened with
+  // a barcode selection does, to leave an ordinary read as it was.
+  virtual bool RowTotals(FragmentRowTotals* totals) const {
+    (void)totals;
+    return false;
+  }
 
  private:
   std::vector<FragmentRecord> default_batch_;
@@ -76,6 +95,17 @@ std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
 // `threads` is. The iterator owns its threads and joins them on destruction.
 std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
     const std::string& path, int threads);
+
+// As above, keeping only the rows whose barcode (column 4) is in `barcodes`,
+// which must outlive the iterator and may be shared by several iterators. The
+// test is made on the parsed line, before a record is built: a row that is not
+// selected is never published, batched or counted, except in RowTotals(),
+// which counts every well-formed row, selected or not. A row with no barcode
+// column (three columns, or the seven-column Chromap bulk schema) is an error
+// when a selection is given, since it cannot be selected. A null `barcodes` is
+// the plain read.
+std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
+    const std::string& path, int threads, const BarcodeSet* barcodes);
 
 // Iterator over an in-memory vector of FragmentRecords. Useful as an adapter
 // for callers (e.g. libchromap concurrent path) that buffer fragments

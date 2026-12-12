@@ -17,7 +17,7 @@ bool IsBgzfFile(const std::string& path);
 // fragments_parallel.cc. Returns null if the file cannot be opened as BGZF
 // (the caller then falls back to the serial iterator).
 std::unique_ptr<FragmentIterator> OpenBgzfParallelFragmentIterator(
-    const std::string& path, int threads);
+    const std::string& path, int threads, const BarcodeSet* barcodes = nullptr);
 
 }  // namespace internal
 }  // namespace macs3

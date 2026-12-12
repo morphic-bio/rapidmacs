@@ -10,6 +10,8 @@
 #include <cstring>
 #include <limits>
 
+#include "rapidmacs/barcode_set.h"
+
 namespace macs3 {
 namespace internal {
 
@@ -62,16 +64,26 @@ struct ParsedFragmentLine {
   int32_t start = 0;
   int32_t end = 0;
   uint32_t count = 1;
+  // Column 4 of a barcoded row, inside the caller's buffer (not terminated:
+  // use barcode_len). has_barcode is false for rows without that column and
+  // for the seven-column Chromap bulk schema, whose column 4 is a name.
+  const char* barcode = nullptr;
+  uint32_t barcode_len = 0;
+  bool has_barcode = false;
 };
 
 enum class LineStatus { kSkip, kRecord, kError };
 
 // Parses one line. `line` must be NUL-terminated at line[len] and writable
 // (tabs are overwritten). Trailing '\r' is removed; empty and '#' lines are
-// skipped. On kError, *error names the reason (a string literal).
+// skipped. On kError, *error names the reason (a string literal). With
+// need_barcode, a row that has no barcode column is an error (a selection by
+// barcode cannot be made on it); the barcode itself is always located and
+// returned, at no extra scanning.
 inline LineStatus ParseFragmentLine(char* line, size_t len,
                                     ParsedFragmentLine* out,
-                                    const char** error) {
+                                    const char** error,
+                                    bool need_barcode = false) {
   if (len > 0 && line[len - 1] == '\r') line[--len] = '\0';
   if (len == 0 || line[0] == '#') return LineStatus::kSkip;
 
@@ -119,8 +131,14 @@ inline LineStatus ParseFragmentLine(char* line, size_t len,
   }
 
   uint32_t count = 1;
+  const char* barcode = nullptr;
+  uint32_t barcode_len = 0;
+  bool has_barcode = false;
   if (tab3 != nullptr) {
     char* tab4 = std::strchr(tab3 + 1, '\t');
+    barcode = tab3 + 1;
+    barcode_len = static_cast<uint32_t>((tab4 == nullptr ? line + len : tab4) - barcode);
+    has_barcode = true;
     if (tab4 != nullptr) {
       const char* count_begin = tab4 + 1;
       const char* count_end = line + len;
@@ -145,6 +163,7 @@ inline LineStatus ParseFragmentLine(char* line, size_t len,
           return LineStatus::kError;
         }
         count_begin = tab6 + 1;
+        has_barcode = false;  // column 4 is the name "N"
       } else {
         // Historical 5-column FRAG behavior: column 5 is count and any
         // extra non-Chromap columns are ignored.
@@ -168,10 +187,18 @@ inline LineStatus ParseFragmentLine(char* line, size_t len,
     }
   }
 
+  if (need_barcode && !has_barcode) {
+    *error = "no barcode column (column 4); selecting by barcode needs a "
+             "barcoded fragment file (chrom, start, end, barcode, count)";
+    return LineStatus::kError;
+  }
   out->chrom = chrom;
   out->start = start;
   out->end = end;
   out->count = count;
+  out->barcode = barcode;
+  out->barcode_len = barcode_len;
+  out->has_barcode = has_barcode;
   return LineStatus::kRecord;
 }
 

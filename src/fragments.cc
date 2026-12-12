@@ -20,7 +20,8 @@ namespace {
 
 class FileFragmentIterator final : public FragmentIterator {
  public:
-  explicit FileFragmentIterator(const std::string& path) : path_(path) {
+  FileFragmentIterator(const std::string& path, const BarcodeSet* barcodes)
+      : path_(path), barcodes_(barcodes) {
     // BGZF files are read through htslib, whose inflate (libdeflate where it
     // is built in) is about twice as fast as zlib's; the bytes are the same.
     if (internal::IsBgzfFile(path)) {
@@ -41,6 +42,12 @@ class FileFragmentIterator final : public FragmentIterator {
 
   std::string InputPath() const override { return path_; }
 
+  bool RowTotals(FragmentRowTotals* totals) const override {
+    if (barcodes_ == nullptr) return false;
+    *totals = totals_;
+    return true;
+  }
+
   bool Next(FragmentRecord* out) override {
     if (fp_ == nullptr && bgzf_ == nullptr) return false;
     while (true) {
@@ -50,12 +57,17 @@ class FileFragmentIterator final : public FragmentIterator {
       ++line_no_;
       internal::ParsedFragmentLine parsed;
       const char* reason = nullptr;
-      const internal::LineStatus status =
-          internal::ParseFragmentLine(line, len, &parsed, &reason);
+      const internal::LineStatus status = internal::ParseFragmentLine(
+          line, len, &parsed, &reason, barcodes_ != nullptr);
       if (status == internal::LineStatus::kSkip) continue;
       if (status == internal::LineStatus::kError) {
         error_ = ErrPrefix() + reason;
         return false;
+      }
+      if (barcodes_ != nullptr) {
+        ++totals_.rows;
+        totals_.row_bp += static_cast<int64_t>(parsed.end) - parsed.start;
+        if (!barcodes_->Contains(parsed.barcode, parsed.barcode_len)) continue;
       }
       out->chrom_id = InternChrom(parsed.chrom);
       out->start = parsed.start;
@@ -157,6 +169,8 @@ class FileFragmentIterator final : public FragmentIterator {
   }
 
   std::string path_;
+  const BarcodeSet* barcodes_ = nullptr;
+  FragmentRowTotals totals_;
   gzFile fp_ = nullptr;
   BGZF* bgzf_ = nullptr;
   char read_buf_[kReadBufLen];
@@ -175,17 +189,22 @@ class FileFragmentIterator final : public FragmentIterator {
 
 std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
     const std::string& path) {
-  return std::unique_ptr<FragmentIterator>(new FileFragmentIterator(path));
+  return std::unique_ptr<FragmentIterator>(new FileFragmentIterator(path, nullptr));
 }
 
 std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
     const std::string& path, int threads) {
+  return OpenFileFragmentIterator(path, threads, nullptr);
+}
+
+std::unique_ptr<FragmentIterator> OpenFileFragmentIterator(
+    const std::string& path, int threads, const BarcodeSet* barcodes) {
   if (threads > 1 && internal::IsBgzfFile(path)) {
     std::unique_ptr<FragmentIterator> it =
-        internal::OpenBgzfParallelFragmentIterator(path, threads);
+        internal::OpenBgzfParallelFragmentIterator(path, threads, barcodes);
     if (it) return it;
   }
-  return OpenFileFragmentIterator(path);
+  return std::unique_ptr<FragmentIterator>(new FileFragmentIterator(path, barcodes));
 }
 
 bool FragmentIterator::NextBatch(const FragmentRecord** records,

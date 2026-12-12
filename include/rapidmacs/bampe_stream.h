@@ -177,6 +177,10 @@ bool StreamSortedFragmentFilePieces(const std::string& path, int threads,
 struct TextFragmentOptions {
   bool frag = false;                // FRAG columns, otherwise BEDPE
   int32_t frag_max_count = 0;       // FRAG: cap on the count column; 0 = none
+  // FRAG: keep only the rows whose barcode (column 4) is listed; null keeps all.
+  // The set must outlive the call. A row without that column is an error. Every
+  // row is still counted in TextFragmentStats::rows and row_bases.
+  const macs3::BarcodeSet* barcodes = nullptr;
   bool macs3_uint8_counts = true;   // FRAG: counts as MACS3's uint8
   int cap = 1;                      // BEDPE duplicate cap; -1 keeps all
   int threads = 1;
