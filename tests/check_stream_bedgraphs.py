@@ -67,7 +67,7 @@ def option_checks(work, cli):
     bad = out / "unsorted"
     for flag in ("--macs-profile", "--input-fragments", "--macs-bed-load-sort",
                  "--broad", "--broad-cutoff", "--barcode-group-tsv", "--group-column",
-                 "--cells", "--macs-bed-expand-counts", "--macs-bed-out", "--macs-bed-out-dir", "--pileup-bdg",
+                 "--macs-bed-expand-counts", "--macs-bed-out", "--macs-bed-out-dir", "--pileup-bdg",
                  "--frag-span-pileup-bdg", "--frag-lambda-bdg", "--frag-score-ppois-bdg",
                  "--frag-score-fe-bdg", "--macs3-frag-ppois-bdg", "--macs-bed-treat-bdg",
                  "--macs-bed-lambda-bdg", "--macs-bed-ppois-bdg", "--bdgpeakcall-input",
@@ -75,6 +75,11 @@ def option_checks(work, cli):
         args = [flag] if flag in ("--broad", "--macs-bed-load-sort", "--macs-bed-expand-counts") else [flag, "x"]
         result = subprocess.run([cli, *args, "--bdg"], cwd=out, capture_output=True, text=True)
         assert result.returncode and flag in result.stderr and "-B/--bdg" in result.stderr, flag
+    # --cells is the list of the BED projection, which -B refuses above (--input-fragments).
+    # On a FRAG peak call it stands for --barcodes and -B writes the tracks of the selected
+    # fragments (tests/run_frag_barcodes.sh); without a treatment it is refused under that name.
+    result = subprocess.run([cli, "--cells", "x", "--bdg"], cwd=out, capture_output=True, text=True)
+    assert result.returncode and "--barcodes" in result.stderr, "--cells"
     for fmt, suffix in (("BEDPE", ""), ("FRAG", "\tbarcode\t1"), ("BED", "\t.\t0\t+")):
         bad.write_text(f"chr1\t90\t100{suffix}\nchr1\t10\t20{suffix}\n")
         for with_control in (False, True):

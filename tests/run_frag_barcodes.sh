@@ -5,8 +5,9 @@
 # the fragment length from every row of the file, before it selects, and uses it
 # for the default peak length and gap; the subsets here have means far from it.
 # Also: plain, gzip and BGZF input, 1 and 8 threads, unsorted input, counts above
-# one with and without --max-count, explicit --min-length and --max-gap, and the
-# calls that must be refused. Regenerate the references with
+# one with and without --max-count, explicit --min-length and --max-gap, -B (both
+# tracks, also with --SPMR), and the calls that must be refused. Regenerate the
+# references with
 #   UPDATE_GOLDENS=1 MACS3=/path/to/macs3-3.0.4 MACS3_310=/path/to/macs3-3.1.0 tests/run_frag_barcodes.sh
 # The fixture (tests/fixtures/frag_barcodes) is synthetic: four groups of barcodes with
 # mean fragment lengths of about 110, 320, 190 and 250 bp, counts of 1 to 3.
@@ -87,6 +88,60 @@ check_case tc_B_mc0_310 3.1.0 B 0 c
 check_case t_A_mc1_override_304 3.0.4 A 1 - --min-length 150 --max-gap 40
 check_case t_B_mc1_override_310 3.1.0 B 1 - --min-length 150
 check_case t_A_mc0_summits_304 3.0.4 A 0 - --call-summits
+
+# -B with a list: peaks, summits and both tracks are those of MACS3 on the same call.
+# The digests of MACS3's four files are kept, not the files. On fragment files MACS3
+# does not end the background window at the start of a chromosome and writes negative
+# coordinates in control_lambda there, so these calls take the rows that start at
+# 6 kb or more, which the 10 kb window around them does not carry past the start.
+TRACK_FILES=(x_peaks.narrowPeak x_summits.bed x_treat_pileup.bdg x_control_lambda.bdg)
+TRACK_INPUTS=(gz_1 plain_8)
+for x in t c; do
+  awk '$2 >= 6000' "${WORK}/${x}.plain" > "${WORK}/${x}6k.plain"
+  gzip -c "${WORK}/${x}6k.plain" > "${WORK}/${x}6k.gz"
+  if command -v bgzip >/dev/null; then bgzip -c "${WORK}/${x}6k.plain" > "${WORK}/${x}6k.bgzf"; fi
+done
+if command -v bgzip >/dev/null; then TRACK_INPUTS+=(bgzf_8); fi
+sha() {
+  python3 -c 'import hashlib, sys
+for p in sys.argv[1:]:
+    print(hashlib.sha256(open(p, "rb").read()).hexdigest(), p.rsplit("/", 1)[-1])' "$@"
+}
+# check_tracks NAME VERSION LIST CONTROL(c or -) [extra arguments for both programs]
+check_tracks() {
+  local name=$1 version=$2 list=$3 ctl=$4; shift 4
+  local extra=("$@") modes=("") cargs=() mode variant enc thr out
+  [[ "${version}" == 3.1.0 ]] && modes=(--macs3)
+  [[ "${ctl}" == c ]] && modes=("" --macs3)         # a control follows 3.1.0 in both modes
+  if [[ "${UPDATE_GOLDENS:-0}" == 1 ]]; then
+    local bin="${MACS3}"; [[ "${version}" == 3.1.0 ]] && bin="${MACS3_310}"
+    local cref=(); [[ "${ctl}" == c ]] && cref=(-c "${WORK}/c6k.gz")
+    (cd "${WORK}" && "${bin}" callpeak "${G[@]}" --max-count 1 -t "${WORK}/t6k.gz" ${cref[@]+"${cref[@]}"} \
+       --barcodes "${FIX}/bc_${list}.txt" -B ${extra[@]+"${extra[@]}"} -n x --outdir "${WORK}/ref_${name}" >"${WORK}/ref.log" 2>&1) ||
+      fail "MACS3 ${version} on ${name}"
+    [[ -s "${WORK}/ref_${name}/x_peaks.narrowPeak" ]] || fail "${name}: the reference has no peaks"
+    [[ -z "$(awk '$2 < 0 || $3 < 0' "${WORK}/ref_${name}/x_control_lambda.bdg")" ]] || fail "${name}: negative coordinates in MACS3's track"
+    sha "${TRACK_FILES[@]/#/${WORK}/ref_${name}/}" > "${GOLDEN}/${name}.sha256"
+  fi
+  [[ -s "${GOLDEN}/${name}.sha256" ]] || fail "${name}: no reference"
+  for mode in "${modes[@]}"; do
+    for variant in "${TRACK_INPUTS[@]}"; do
+      enc=${variant%_*}; thr=${variant#*_}; out="${WORK}/${name}_${mode#--}_${variant}"
+      cargs=(); [[ "${ctl}" == c ]] && cargs=(-c "${WORK}/c6k.${enc}")
+      "${CLI}" "${G[@]}" --frag-pileup-max-count 1 ${mode:+"${mode}"} --peak-caller-threads "${thr}" -t "${WORK}/t6k.${enc}" \
+        ${cargs[@]+"${cargs[@]}"} --barcodes "${FIX}/bc_${list}.txt" -B ${extra[@]+"${extra[@]}"} -n x --outdir "${out}" \
+        >"${out}.log" 2>&1 || fail "${name} ${mode} ${variant}: exit $?"
+      cmp <(sha "${TRACK_FILES[@]/#/${out}/}") "${GOLDEN}/${name}.sha256" ||
+        fail "${name} ${mode} ${variant}: peaks, summits or tracks differ from MACS3 ${version}"
+    done
+  done
+  echo "PASS: ${name} (MACS3 ${version}): -B with a list, peaks, summits and both tracks byte-identical, ${#modes[@]} mode(s) x ${#TRACK_INPUTS[@]} inputs"
+}
+check_tracks bdg_A_304 3.0.4 A -
+check_tracks bdg_B_spmr_304 3.0.4 B - --SPMR
+check_tracks bdg_B_spmr_310 3.1.0 B - --SPMR
+check_tracks bdg_AC_control_310 3.1.0 AC c
+check_tracks bdg_AC_control_spmr_310 3.1.0 AC c --SPMR
 
 # The subsets' own means differ from the file's: the test is only meaningful then.
 for l in A B; do
