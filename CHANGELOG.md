@@ -51,6 +51,17 @@ README's section on byte identity.
   gives the subpeaks of MACS3 3.0.3 by default. With a control it follows MACS3 3.1.0
   in both modes, with `--call-summits` too.
 - `--macs3-legacy-summits` implies `--macs3`.
+- New: `--macs2-legacy-summits`, for the default mode. With `--call-summits` it computes
+  the smoothed slope in floating point as MACS2 2.2.9.1 and MACS3 3.0.3 do on OpenBLAS
+  0.3.34 with the Haswell kernels, with the coefficients and the order of additions that
+  `--macs3-legacy-summits` uses (NumPy 1.26.4 returns the same coefficients on that
+  library), under MACS2's rules. The default mode computes the slope exactly, and where
+  the exact slope is 0 MACS2's own result depends on its library and the processor. On
+  the two whole libraries the default mode writes MACS2's files without the option. Of
+  the 18 calls ArchR 1.0.3 made on a PBMC sample, the default mode writes MACS2's files
+  in 17 and differs by one summit of 142,035 in one; with the option all 18 are MACS2's
+  files byte for byte. Refused with `--macs3`; a smoothing window above 1001 bp is
+  refused.
 - `--macs3 --call-summits` drops a summit whose smoothed slope is exactly 0, as the rule
   of MACS3 3.0.5 and later does; 1.2.0 to 1.2.6 kept it. The slope is still computed
   exactly, so every such summit is dropped on every machine, where MACS3 keeps those

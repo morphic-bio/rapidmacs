@@ -53,19 +53,35 @@ bool RunMacs3StyleBdgPeakCallFromBedGraph(const std::string& path_bdg,
 // (--macs3-legacy-summits) is the rules of 3.1.0 with the slope in floating
 // point as MACS3 computes it on OpenBLAS 0.3.34 with the Haswell kernels: the
 // weights numpy.linalg.pinv returns there and that kernel's order of additions,
-// for smoothing windows up to 1001 bp. An int parameter takes these, so `true`
-// is kMacs3Subpeaks.
-enum { kNoSubpeaks = 0, kMacs3Subpeaks = 1, kMacs2Subpeaks = 2, kMacs310Subpeaks = 3 };
-// True when kMacs310Subpeaks has weights for the smoothing window that MACS
-// derives from this minimum peak length. Peak calling with kMacs310Subpeaks
-// fails, with a message, when it has none.
+// for smoothing windows up to 1001 bp. kMacs2LegacySubpeaks
+// (--macs2-legacy-summits) is MACS2's rules with that floating-point slope:
+// MACS2 2.2.9.1 and MACS3 3.0.3 compute it by the same statements, and on that
+// library NumPy 1.26.4 returns the same weights. An int parameter takes these,
+// so `true` is kMacs3Subpeaks.
+enum {
+  kNoSubpeaks = 0,
+  kMacs3Subpeaks = 1,
+  kMacs2Subpeaks = 2,
+  kMacs310Subpeaks = 3,
+  kMacs2LegacySubpeaks = 4
+};
+inline bool SubpeakRuleIsMacs2(int rule) {
+  return rule == kMacs2Subpeaks || rule == kMacs2LegacySubpeaks;
+}
+inline bool SubpeakRuleLegacySlope(int rule) {
+  return rule == kMacs310Subpeaks || rule == kMacs2LegacySubpeaks;
+}
+// True when the floating-point slope has weights for the smoothing window that
+// MACS derives from this minimum peak length. Peak calling with
+// kMacs310Subpeaks or kMacs2LegacySubpeaks fails, with a message that names the
+// option, when it has none.
 bool Macs3LegacySlopeWindowSupported(int32_t min_length);
-std::string Macs3LegacySlopeWindowMessage(int32_t min_length);
-inline int SubpeakRule(bool call_summits, bool macs2, bool macs310) {
+std::string Macs3LegacySlopeWindowMessage(int32_t min_length, bool macs2 = false);
+inline int SubpeakRule(bool call_summits, bool macs2, bool legacy_slope) {
   return !call_summits ? kNoSubpeaks
-         : macs2       ? kMacs2Subpeaks
-         : macs310     ? kMacs310Subpeaks
-                       : kMacs3Subpeaks;
+         : macs2       ? (legacy_slope ? kMacs2LegacySubpeaks : kMacs2Subpeaks)
+         : legacy_slope ? kMacs310Subpeaks
+                        : kMacs3Subpeaks;
 }
 
 // MACS3-style narrowPeak + summits: regions from ppois bdg (same as

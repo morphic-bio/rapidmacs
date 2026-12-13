@@ -72,8 +72,10 @@ struct Macs3FragPeakPipelineParams {
   bool call_summits = false;
   // With call_summits: the subpeaks of MACS2 2.2.9.1 (and MACS3 through 3.0.4).
   bool macs2_subpeaks = false;
-  // With call_summits: the slope in floating point, as MACS3 3.0.5 to 3.1.0.
-  bool macs310_subpeaks = false;
+  // With call_summits: the smoothed slope in floating point, as MACS computes
+  // it on OpenBLAS's Haswell kernels (SubpeakRule): the subpeaks of MACS3 3.1.0,
+  // or with macs2_subpeaks those of MACS2 2.2.9.1 and MACS3 3.0.3.
+  bool legacy_slope = false;
   double score_pseudocount = 0.0;
   // MACS3 callpeak applies PeakIO.filter_fc after region/summit calling.
   // Its default is 1.0, which removes statistically significant depletion

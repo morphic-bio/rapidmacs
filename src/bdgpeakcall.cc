@@ -764,10 +764,10 @@ void LegacySlopes(const double* x, size_t outputs, const double* w, int32_t wind
 // Where it is exactly 0 its result is a rounding error, which rounds to 0 at
 // most such positions and otherwise depends on the linear algebra library and
 // the processor (docs/methodology.md, section 8.1).
-// legacy_weights (--macs3-legacy-summits only): the slope in floating point
-// with the weights and the order of additions of MACS3 on OpenBLAS's Haswell
-// kernels (LegacySlopeWeights; the caller has checked that the window has
-// weights). Through v1.2.6 and in the first builds of v1.3.0 the option used
+// legacy_weights (--macs3-legacy-summits and --macs2-legacy-summits only): the
+// slope in floating point with the weights and the order of additions of MACS
+// on OpenBLAS's Haswell kernels (LegacySlopeWeights; the caller has checked
+// that the window has weights). Through v1.2.6 and in the first builds of v1.3.0 the option used
 // the weights k/sum(k^2) and one running sum, which is the arithmetic of no
 // MACS installation.
 std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
@@ -958,11 +958,13 @@ bool Macs3LegacySlopeWindowSupported(int32_t min_length) {
   return min_length >= 1 && (window == 1 || LegacySlopeWeights(window) != nullptr);
 }
 
-std::string Macs3LegacySlopeWindowMessage(int32_t min_length) {
-  return "--macs3-legacy-summits: no weights for a smoothing window of " +
-         std::to_string((min_length / 2) * 2 + 1) + " bp. The option carries those of MACS3 for windows of 3 to " +
-         std::to_string(kSavgolMaxWindow) + " bp (the minimum peak length: --min-length, or the fragment length). "
-         "--macs3 computes the slope exactly for any window.";
+std::string Macs3LegacySlopeWindowMessage(int32_t min_length, bool macs2) {
+  return std::string(macs2 ? "--macs2-legacy-summits" : "--macs3-legacy-summits") +
+         ": no weights for a smoothing window of " + std::to_string((min_length / 2) * 2 + 1) +
+         " bp. The option carries those of " + (macs2 ? "MACS2" : "MACS3") + " for windows of 3 to " +
+         std::to_string(kSavgolMaxWindow) + " bp (the minimum peak length: --min-length, or the fragment length). " +
+         (macs2 ? "Without the option the slope is computed exactly for any window."
+                : "--macs3 computes the slope exactly for any window.");
 }
 
 static bool CollectMacs3FragNarrowPeakRowsImpl(
@@ -982,10 +984,11 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       lambda.p.size() != lambda.v.size()) {
     return false;
   }
-  if (subpeaks == kMacs310Subpeaks && !Macs3LegacySlopeWindowSupported(min_length)) {
+  if (SubpeakRuleLegacySlope(subpeaks) && !Macs3LegacySlopeWindowSupported(min_length)) {
     static std::once_flag said;
     std::call_once(said, [&] {
-      std::fprintf(stderr, "%s\n", Macs3LegacySlopeWindowMessage(min_length).c_str());
+      std::fprintf(stderr, "%s\n",
+                   Macs3LegacySlopeWindowMessage(min_length, SubpeakRuleIsMacs2(subpeaks)).c_str());
     });
     return false;
   }
@@ -1132,7 +1135,7 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       continue;
     }
     std::vector<float> peakdata(static_cast<size_t>(signal_size64), 0.f);
-    const bool macs2 = subpeaks == kMacs2Subpeaks;
+    const bool macs2 = SubpeakRuleIsMacs2(subpeaks);
     const int32_t shift = macs2 ? start_boundary : 0;
     std::vector<int32_t> peakindices(static_cast<size_t>(signal_size64), macs2 ? 0 : -1);
     for (size_t i = 0; i < chunks.size(); ++i) {
@@ -1147,7 +1150,7 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       }
     }
     std::vector<int32_t> summit_offsets =
-        Macs3SignalMaxima(peakdata, min_length, subpeaks == kMacs310Subpeaks);
+        Macs3SignalMaxima(peakdata, min_length, SubpeakRuleLegacySlope(subpeaks));
     if (!summit_offsets.empty()) {
       const int32_t peak_length = r.end - r.start;
       const auto lo = std::lower_bound(summit_offsets.begin(),

@@ -44,8 +44,8 @@ struct Macs3BedCallPeakParams {
   bool call_summits = false;
   // With call_summits: the subpeaks of MACS2 2.2.9.1 (and MACS3 through 3.0.4).
   bool macs2_subpeaks = false;
-  // With call_summits: as MACS3 3.0.5 to 3.1.0 (see Macs3FragPeakPipelineParams).
-  bool macs310_subpeaks = false;
+  // With call_summits: the smoothed slope in floating point (see Macs3FragPeakPipelineParams).
+  bool legacy_slope = false;
   std::string name_prefix;
   std::string treat_bdg;
   std::string lambda_bdg;

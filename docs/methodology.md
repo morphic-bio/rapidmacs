@@ -480,7 +480,24 @@ the option still writes the 55. Through v1.2.6 the option used the coefficients
 k / sum(k²) and one running sum, the arithmetic of no MACS installation; on the
 two libraries that arithmetic differs from MACS3 3.1.0 in 48 and 86 peaks.
 
-**Builds of RapidMACS.** The dot product of `--macs3-legacy-summits` asks for
+**What `--macs2-legacy-summits` reproduces.** The same slope under MACS2's
+rules. MACS2 2.2.9.1 and MACS3 3.0.3 compute the smoothed slope by the
+statements of 3.1.0; in the container of bioconda's MACS2 with NumPy 1.26.4 and
+OpenBLAS 0.3.34, `numpy.linalg.pinv` returns the coefficients of the table
+above (the same SHA-256 over all widths), and `tools/check_savgol_dot.py` finds
+none of the 1,000 widths different there. With the option RapidMACS writes the
+narrowPeak and summit files of MACS2 2.2.9.1 run on that library, byte for
+byte: on the two whole libraries (683,342 and 256,600 rows, at 1 and at 24
+threads), which the default mode with the exact slope also writes; on the 18
+calls that ArchR 1.0.3 made on a 10x PBMC sample (1,578,564 summits), where the
+default mode writes 17 of the 18 and differs in one summit of the largest call
+(chr18:58,671,976, a slope of exactly 0 between a positive and a negative
+value, which MACS2 keeps with the Haswell kernels and drops with the
+Sandybridge and Prescott kernels); and on the 80 summits of the test fixture,
+where MACS2 and MACS3 3.0.3 with the Haswell kernels place 30 summits one base
+from the default mode's. Refused with `--macs3`.
+
+**Builds of RapidMACS.** The dot product of the two legacy options asks for
 the fused multiply-add by name (`std::fma`, exact on every machine) in its
 sixteen partial sums, and the additions after them must not be fused, so the
 Makefile compiles with `-ffp-contract=off`. On x86-64 the routine is also

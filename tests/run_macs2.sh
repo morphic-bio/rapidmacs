@@ -15,8 +15,11 @@
 #   UPDATE_GOLDENS=fixed MACS3_FIXED=/path/to/patched/macs3
 # One reference is MACS3 3.0.3's with the Sandybridge kernels
 # (symmetric_summits_macs303_sandybridge; UPDATE_GOLDENS=sym303 with MACS3_303),
-# and one is MACS3 3.1.0's with the Haswell kernels
-# (symmetric_summits_macs310_haswell; UPDATE_GOLDENS=sym310 with MACS3_310).
+# one is MACS3 3.1.0's with the Haswell kernels
+# (symmetric_summits_macs310_haswell; UPDATE_GOLDENS=sym310 with MACS3_310),
+# and one is MACS2 2.2.9.1's with the Haswell kernels, for
+# --macs2-legacy-summits (symmetric_summits_macs2_haswell; UPDATE_GOLDENS=sym2
+# with MACS2).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -153,6 +156,31 @@ grep -q -- "--macs3-legacy-summits: no weights for a smoothing window of 1501 bp
 "${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1500 --macs3 -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1 || fail "--macs3 with a window of 1501 bp: exit $?"
 "${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1000 --macs3-legacy-summits -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1 || fail "--macs3-legacy-summits with a window of 1001 bp: exit $?"
 echo "PASS: --macs3-legacy-summits takes windows up to 1001 bp and refuses a wider one in one line"
+# --macs2-legacy-summits is the same floating-point slope under MACS2's rules.
+# MACS2 2.2.9.1 and MACS3 3.0.3 compute the slope by the statements of 3.1.0,
+# and NumPy 1.26.4 returns the same weights on OpenBLAS 0.3.34 with the Haswell
+# kernels. The reference is the file MACS2 2.2.9.1 writes there, which is also
+# MACS3 3.0.3's: the 80 summits, 30 of them one base from the default mode's.
+# Regenerate with
+#   UPDATE_GOLDENS=sym2 MACS2=/path/to/macs2   (2.2.9.1 on NumPy 1.26.4 and OpenBLAS 0.3.34)
+if [[ "${UPDATE_GOLDENS:-0}" == sym2 ]]; then
+  OPENBLAS_CORETYPE=Haswell "${MACS2:?}" callpeak ${sym[@]+"${sym[@]}"} -n x --outdir ref_sym2 >ref.log 2>&1 || fail "MACS2 on the symmetric summits"
+  mkdir -p "${GOLDEN}/symmetric_summits_macs2_haswell"; cp ref_sym2/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/symmetric_summits_macs2_haswell/"
+fi
+ref="${GOLDEN}/symmetric_summits_macs2_haswell"
+for t in 1 8; do
+  "${CLI}" ${sym[@]+"${sym[@]}"} --macs2-legacy-summits -n x --macs3-frag-narrowpeak symc.np --macs3-frag-summits symc.sm --peak-caller-threads "${t}" >log 2>&1 || fail "symmetric summits, MACS2 legacy: exit $?"
+  cmp symc.np "${ref}/x_peaks.narrowPeak" && cmp symc.sm "${ref}/x_summits.bed" ||
+    fail "symmetric summits, MACS2 legacy: differs from MACS2 2.2.9.1 with the Haswell kernels at ${t} threads"
+done
+[[ "$(wc -l < symc.np)" == 80 ]] || fail "symmetric summits, MACS2 legacy: $(wc -l < symc.np) rows, not 80"
+! cmp -s symc.sm symd.sm || fail "symmetric summits: --macs2-legacy-summits writes the default mode's file, so the test tests nothing"
+echo "PASS: summits with a smoothed slope of exactly 0: --macs2-legacy-summits writes the file of MACS2 2.2.9.1 with the Haswell kernels (80 rows)"
+if "${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1500 --macs2-legacy-summits -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1; then
+  fail "--macs2-legacy-summits with a window of 1501 bp was not refused"
+fi
+grep -q -- "--macs2-legacy-summits: no weights for a smoothing window of 1501 bp" log || fail "no message for a window without weights: $(tail -n 2 log)"
+echo "PASS: --macs2-legacy-summits refuses a window wider than 1001 bp in one line"
 # The older single-end path, the paths that also write bedGraphs, and no other
 # options: --macs3 --call-summits is the same rule everywhere.
 for rule in fixed 310; do
@@ -212,6 +240,10 @@ refuse "give one of them" -f BEDPE -t t.bedpe -g hs --macs2 --macs3 --macs3-frag
 refuse "give one of them" -f BEDPE -t t.bedpe -g hs --macs3 --macs-version 3.0.3 --macs3-frag-narrowpeak a --macs3-frag-summits b
 refuse "--macs-version requires 2.2.9.1, 3.0.3 or 3.1.0" -f BEDPE -t t.bedpe -g hs --macs-version 3.0.4 --macs3-frag-narrowpeak a --macs3-frag-summits b
 refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --macs2 --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --macs3 --macs2-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --macs3-legacy-summits --macs2-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
+"${CLI}" -f BEDPE -t t.bedpe -g hs --macs2-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+grep -q -- "--macs2-legacy-summits has no effect without --call-summits" log || fail "no message for --macs2-legacy-summits alone"
 "${CLI}" -f BEDPE -t t.bedpe -g hs --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
 grep -q -- "--macs3-legacy-summits has no effect without --call-summits" log || fail "no message for --macs3-legacy-summits alone"
 "${CLI}" -f BEDPE -t t.bedpe -g hs --call-summits --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1

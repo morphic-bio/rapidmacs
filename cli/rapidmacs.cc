@@ -105,6 +105,10 @@ void Usage() {
          "                  point as MACS3 3.1.0 computes it on OpenBLAS's Haswell kernels, the\n"
          "                  library of NumPy's package: MACS3's files byte for byte there. For\n"
          "                  smoothing windows (minimum peak lengths) up to 1001 bp. Implies --macs3\n"
+         "  --macs2-legacy-summits  In the default mode: --call-summits with the smoothed slope in\n"
+         "                  floating point as MACS2 2.2.9.1 and MACS3 3.0.3 compute it on OpenBLAS's\n"
+         "                  Haswell kernels: their files byte for byte there. For smoothing windows\n"
+         "                  up to 1001 bp. Not with --macs3\n"
          "  --min-length N / --max-gap N  Minimum peak length and largest gap to join (0 = default:\n"
          "                the mean fragment length, as MACS; on FRAG input the mean over the rows\n"
          "                of the file, before any selection by barcode)\n"
@@ -734,7 +738,8 @@ int main(int argc, char** argv) {
   // The output follows MACS2 2.2.9.1 and MACS3 3.0.3 (the default, --macs2,
   // --macs-version 3.0.3) or MACS3 3.1.0 (--macs3, --macs-version 3.1.0).
   bool macs2 = true;
-  bool macs310_subpeaks = false;
+  bool macs3_legacy_summits = false;
+  bool macs2_legacy_summits = false;
   std::string macs_bed_treat_bdg;
   std::string macs_bed_lambda_bdg;
   std::string macs_bed_ppois_bdg;
@@ -1063,7 +1068,9 @@ int main(int argc, char** argv) {
     } else if (a == "--macs-version") {
       ++i;  // read before this loop
     } else if (a == "--macs3-legacy-summits") {
-      macs310_subpeaks = true;
+      macs3_legacy_summits = true;
+    } else if (a == "--macs2-legacy-summits") {
+      macs2_legacy_summits = true;
     } else if (a == "--call-summits") {
       macs_bed_call_summits = true;
     } else if (a == "--macs-bed-treat-bdg") {
@@ -1815,13 +1822,21 @@ int main(int argc, char** argv) {
     macs3_frag_narrowpeak_out = stem + "_peaks.narrowPeak";
     macs3_frag_summits_out = stem + "_summits.bed";
   }
-  if (macs2 && macs310_subpeaks) {
+  if (macs2 && macs3_legacy_summits) {
     std::cerr << "--macs2 and --macs3-legacy-summits ask for the subpeaks of different programs; "
                  "give one of them\n";
     return 2;
   }
-  if (macs310_subpeaks && !macs_bed_call_summits) {
-    std::cerr << "[RapidMACS] --macs3-legacy-summits has no effect without --call-summits\n";
+  if (!macs2 && macs2_legacy_summits) {
+    std::cerr << "--macs2-legacy-summits and --macs3 (or --macs3-legacy-summits) ask for the subpeaks "
+                 "of different programs; give one of them\n";
+    return 2;
+  }
+  // Either option: the smoothed slope in floating point, under the rules of the mode.
+  const bool legacy_slope = macs3_legacy_summits || macs2_legacy_summits;
+  if (legacy_slope && !macs_bed_call_summits) {
+    std::cerr << "[RapidMACS] " << (macs2_legacy_summits ? "--macs2-legacy-summits" : "--macs3-legacy-summits")
+              << " has no effect without --call-summits\n";
   }
   // MACS2 does not read fragment files. In the default mode they follow MACS3
   // 3.0.3, the last release of MACS2's line that reads them, so a name given
@@ -2077,7 +2092,7 @@ int main(int argc, char** argv) {
         bp.no_lambda = macs_no_lambda;
         bp.call_summits = macs_bed_call_summits;
         bp.macs2_subpeaks = macs2;
-        bp.macs310_subpeaks = macs310_subpeaks;
+        bp.legacy_slope = legacy_slope;
         bp.tag_size = static_cast<int32_t>(macs_tsize);
         bp.fold_enrichment_cutoff = fe_cutoff;
         if (min_length_explicit) bp.min_length = bdgpeakcall_min_len;
@@ -2123,7 +2138,7 @@ int main(int argc, char** argv) {
     bp.no_lambda = macs_no_lambda;
     bp.call_summits = macs_bed_call_summits;
     bp.macs2_subpeaks = macs2;
-    bp.macs310_subpeaks = macs310_subpeaks;
+    bp.legacy_slope = legacy_slope;
     bp.tag_size = static_cast<int32_t>(macs_tsize);
     bp.fold_enrichment_cutoff = fe_cutoff;
     if (min_length_explicit) bp.min_length = bdgpeakcall_min_len;
@@ -2509,7 +2524,7 @@ int main(int argc, char** argv) {
     pr.no_lambda = macs_no_lambda;
     pr.call_summits = macs_bed_call_summits;
     pr.macs2_subpeaks = legacy_subpeaks;
-    pr.macs310_subpeaks = macs310_subpeaks;
+    pr.legacy_slope = legacy_slope;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.fold_enrichment_cutoff = fe_cutoff;
     pr.peak_caller_threads = peak_caller_threads;
@@ -2881,7 +2896,7 @@ int main(int argc, char** argv) {
     pr.no_lambda = macs_no_lambda;
     pr.call_summits = macs_bed_call_summits;
     pr.macs2_subpeaks = legacy_subpeaks;
-    pr.macs310_subpeaks = macs310_subpeaks;
+    pr.legacy_slope = legacy_slope;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.fold_enrichment_cutoff = fe_cutoff;
     pr.peak_caller_threads = peak_caller_threads;

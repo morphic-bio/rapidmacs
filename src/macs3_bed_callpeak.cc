@@ -826,7 +826,7 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
           !CollectMacs3FragNarrowPeakRowsFromThresholdTrack(
               chrom_names[i], qscore, ppois_tracks[i], treat_tracks[i],
               lambda_tracks[i], threshold, min_length, max_gap, 0.0, &rows,
-              &paired_positions, false, SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks))) {
+              &paired_positions, false, SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope))) {
         if (error_message) *error_message = "failed BED q-value peak collection";
         return false;
       }
@@ -834,7 +834,7 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
       if (!CollectMacs3FragNarrowPeakRowsFromTracks(
               chrom_names[i], ppois_tracks[i], treat_tracks[i], lambda_tracks[i],
               threshold, min_length, max_gap, 0.0, &rows, &paired_positions,
-              false, nullptr, SubpeakRule(params.call_summits, params.macs2_subpeaks, params.macs310_subpeaks))) {
+              false, nullptr, SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope))) {
         if (error_message) *error_message = "failed BED p-value peak collection";
         return false;
       }
@@ -986,7 +986,7 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
   pr.no_lambda = params.no_lambda;
   pr.call_summits = params.call_summits;
   pr.macs2_subpeaks = params.macs2_subpeaks;
-  pr.macs310_subpeaks = params.macs310_subpeaks;
+  pr.legacy_slope = params.legacy_slope;
   pr.peak_caller_threads = threads;
   // MACS3 3.0.3 and 3.1.0 both divide a single-end peak wherever the depth of
   // any one window changes (se_all_in_one_pileup, se_all_in_one_pileup_max3),

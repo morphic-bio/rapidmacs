@@ -138,6 +138,24 @@ commands on 100,000 read pairs; on chr1 to chr3 it differs in 2 to 18 peaks of
 each command (7 of 550,639 for the ArchR command), and the intervals are the
 same.
 
+## MACS2's files at summits of zero slope: `--macs2-legacy-summits`
+
+The default mode computes the smoothed slope exactly. MACS2 2.2.9.1 and MACS3
+v3.0.3 compute it in floating point, and where the exact slope is 0 their
+result is a rounding error that depends on the linear algebra library and the
+processor. On the two whole libraries below the default mode writes MACS2's
+files byte for byte. It is not so on every input: of the 18 calls that ArchR
+1.0.3 made on a 10x PBMC sample, 17 are MACS2's files and one differs in one
+summit of 142,035; MACS2 itself writes that file one way with OpenBLAS's
+Haswell kernels and the other way with the Sandybridge and Prescott kernels.
+
+`--macs2-legacy-summits` computes the slope as MACS2 does on OpenBLAS 0.3.34
+with the Haswell kernels (the coefficients and the order of additions described
+in the next section; NumPy 1.26.4 returns the same coefficients there as NumPy
+2.5.5), under MACS2's rules. With it all 18 calls are MACS2's files, and so are
+the two whole libraries and the 80 summits of the test fixture. A smoothing
+window above 1001 bp is refused, and so is the option together with `--macs3`.
+
 ## The files of MACS3 v3.1.0: `--macs3-legacy-summits`
 
 Where the smoothed slope is exactly 0, the value MACS3 computes is a rounding
