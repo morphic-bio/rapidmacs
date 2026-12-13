@@ -49,10 +49,18 @@ bool RunMacs3StyleBdgPeakCallFromBedGraph(const std::string& path_bdg,
 // marks, and whether a slope is 0 depends there on rounding errors
 // (docs/methodology.md, section 8.1); with the exact slope every such summit is
 // dropped, on every machine. kMacs2Subpeaks computes the slope exactly too, and
-// MACS2's rules keep such a summit at the first mark. kMacs310Subpeaks is the
-// rules of 3.1.0 with the slope in floating point. An int parameter takes
-// these, so `true` is kMacs3Subpeaks.
+// MACS2's rules keep such a summit at the first mark. kMacs310Subpeaks
+// (--macs3-legacy-summits) is the rules of 3.1.0 with the slope in floating
+// point as MACS3 computes it on OpenBLAS 0.3.34 with the Haswell kernels: the
+// weights numpy.linalg.pinv returns there and that kernel's order of additions,
+// for smoothing windows up to 1001 bp. An int parameter takes these, so `true`
+// is kMacs3Subpeaks.
 enum { kNoSubpeaks = 0, kMacs3Subpeaks = 1, kMacs2Subpeaks = 2, kMacs310Subpeaks = 3 };
+// True when kMacs310Subpeaks has weights for the smoothing window that MACS
+// derives from this minimum peak length. Peak calling with kMacs310Subpeaks
+// fails, with a message, when it has none.
+bool Macs3LegacySlopeWindowSupported(int32_t min_length);
+std::string Macs3LegacySlopeWindowMessage(int32_t min_length);
 inline int SubpeakRule(bool call_summits, bool macs2, bool macs310) {
   return !call_summits ? kNoSubpeaks
          : macs2       ? kMacs2Subpeaks

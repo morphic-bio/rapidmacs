@@ -27,12 +27,12 @@ MACS's file.
 ## Coming from v1.2.0 to v1.2.6
 
 To keep the output of a v1.2.x command, add `--macs3`. Commands that already
-pass `--macs2`, `--macs3-frag-summit-parity` or `--macs3-legacy-summits` write
-what they wrote before. The exception is `--call-summits`. Without `--macs2` or
-`--macs3-legacy-summits`, no option of v1.3.0 keeps the summits of zero slope
-together with the other subpeak rules of MACS3 v3.1.0, as v1.2.0 to v1.2.6 did
-by default. With `--macs2`, a summit of zero slope can lie one base from where
-v1.2.x placed it.
+pass `--macs2` or `--macs3-frag-summit-parity` write what they wrote before.
+The exception is `--call-summits`. No option of v1.3.0 keeps the summits of
+zero slope together with the other subpeak rules of MACS3 v3.1.0, as v1.2.0 to
+v1.2.6 did by default. With `--macs2`, a summit of zero slope can lie one base
+from where v1.2.x placed it. `--macs3-legacy-summits` now writes the subpeaks
+of MACS3 v3.1.0 itself (below), not those it wrote in v1.2.x.
 
 A command with no mode flag writes different files in v1.3.0 in four cases:
 
@@ -100,7 +100,8 @@ MACS2 does, and `--macs3` drops it, as the rule of MACS3 v3.1.0 does. How the
 slope is computed does not follow MACS: both modes compute it exactly, so the
 default mode places every such summit at the same base on every machine, and
 `--macs3` drops every one. `--macs3-legacy-summits` computes it in floating
-point.
+point as MACS3 v3.1.0 does on one library, and writes that program's files
+(next section but one).
 
 Under MACS2's rules the first of the two marks is the summit. MACS computes the
 slope in floating point, and at a slope of exactly 0 its result is a rounding
@@ -137,31 +138,59 @@ commands on 100,000 read pairs; on chr1 to chr3 it differs in 2 to 18 peaks of
 each command (7 of 550,639 for the ArchR command), and the intervals are the
 same.
 
+## The files of MACS3 v3.1.0: `--macs3-legacy-summits`
+
+Where the smoothed slope is exactly 0, the value MACS3 computes is a rounding
+error, and under the rule of v3.0.5 and later it decides whether the summit is
+written. `--macs3` computes the slope exactly and so differs from v3.1.0 at
+such summits: in 9 of 561,577 and 49 of 164,800 peaks on two whole libraries
+(the ArchR command on a PBMC sample, the ENCODE ATAC-seq pipeline's command on
+GM12878).
+
+`--macs3-legacy-summits` reproduces the rounding of one MACS3 installation:
+v3.1.0 on OpenBLAS 0.3.34.237.2 with the Haswell kernels, the library in NumPy
+2.5.5's package and the kernels it selects on the test machine. Two things make
+up that rounding. MACS takes its smoothing coefficients from
+`numpy.linalg.pinv`, which returns them with errors that depend on the library
+and its kernels; RapidMACS carries the coefficients NumPy returns on that
+library for smoothing windows up to 1001 bp. And the library's dot product adds
+the products in a fixed order, which RapidMACS follows. With the option
+RapidMACS writes the narrowPeak and summit files of that MACS3 on both
+libraries, byte for byte (610,868 and 247,638 rows, at 1 and at 24 threads).
+
+On other kernels MACS3 v3.1.0 itself writes other files: on the 80 summits of
+the input above, 55 rows with the Haswell kernels, 40 with the Sandybridge
+kernels and 52 with the Prescott kernels. The option writes the 55. A smoothing
+window above 1001 bp (the minimum peak length: `--min-length`, or the fragment
+length) is refused with a message; `--macs3` takes any window. In v1.2.0 to
+v1.2.6 the option used the coefficients k / sum(k²) and one running sum, which
+is the arithmetic of no MACS installation and differs from v3.1.0 in 48 and 86
+peaks on the two libraries.
+
 ## The same summits from every build
 
-With `--call-summits`, `--macs3-legacy-summits` computes the smoothed slope in
-floating point, as the mode that follows MACS2 did in every earlier release.
-Where the slope is exactly 0 the result is a rounding error, and its sign places
-the summit. A compiler may fuse a multiplication and an addition into one
-instruction where the processor has one, which rounds once instead of twice.
-Compilers do this by default on 64-bit ARM, and on x86-64 when given `-mfma` or
-`-march=native`. Such a build of an earlier release places these summits one
-base from where the x86-64 release places them: 32 of the 80 summits of the
-input above, and 23 of 561,577 and 29 of 164,800 peaks on two whole libraries
-(the ArchR command on a PBMC sample, the ENCODE ATAC-seq pipeline's command on
-GM12878). The releases tested, v1.0.1, v1.1.1 to v1.1.3, v1.2.0 and v1.2.6,
-have this in the mode that follows MACS2, and v1.2.0 and v1.2.6 also with
-`--macs3-legacy-summits`. The modes that compute the slope exactly do not: the
-default of v1.2.0 to v1.2.6, and both modes of this release.
+Through v1.2.6 the mode that follows MACS2, and in v1.2.0 to v1.2.6 also
+`--macs3-legacy-summits`, computed the smoothed slope in floating point with
+one running sum. Where the slope is exactly 0 the result is a rounding error,
+and its sign places the summit. A compiler may fuse a multiplication and an
+addition into one instruction where the processor has one, which rounds once
+instead of twice. Compilers do this by default on 64-bit ARM, and on x86-64
+when given `-mfma` or `-march=native`. Such a build of an earlier release
+places these summits one base from where the x86-64 release places them: 32 of
+the 80 summits of the input above, and 23 of 561,577 and 29 of 164,800 peaks on
+the two whole libraries. The releases tested, v1.0.1, v1.1.1 to v1.1.3, v1.2.0
+and v1.2.6, have this.
 
-v1.3.0 is compiled with `-ffp-contract=off`, which the Makefile adds to every
-compile command, also when `CXXFLAGS` is overridden. The x86-64 build has no
-such instruction and is the same binary with and without the flag, so its
-output does not change. A build for x86-64 with `-mfma` then writes the files of
-the release build in all four settings. This was measured on x86-64; it has not
-been run on ARM. `make test` compares the place of these summits under
-`--macs3-legacy-summits` with the files of the x86-64 build, and in the default
-mode with those of MACS3 v3.0.3.
+In v1.3.0 the default mode and `--macs3` compute the slope exactly.
+`--macs3-legacy-summits` fuses where the library it follows does, by naming the
+operation, and nowhere else: v1.3.0 is compiled with `-ffp-contract=off`, which
+the Makefile adds to every compile command, also when `CXXFLAGS` is overridden.
+Builds for x86-64 with `-mfma`, with and without the flag, wrote the files of
+the release build in all three settings on the 80 summits, and with
+`--macs3-legacy-summits` on the two libraries. This was measured on x86-64; it
+has not been run on ARM. `make test` compares the place of these summits with
+files of MACS: in the default mode those of MACS3 v3.0.3, with
+`--macs3-legacy-summits` those of MACS3 v3.1.0.
 
 ## Signal per million reads
 

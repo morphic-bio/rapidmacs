@@ -265,7 +265,7 @@ reports its mode and its effective genome size on stderr.
 | BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
-| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors; the smoothed slope is computed exactly | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed exactly; with `--macs3-legacy-summits`, in floating point |
+| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors; the smoothed slope is computed exactly | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed exactly; with `--macs3-legacy-summits`, in floating point as v3.1.0 computes it on OpenBLAS's Haswell kernels (v3.1.0's files byte for byte there) |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 | The values of `-B --SPMR` tracks | MACS2 2.2.9.1; on fragment files MACS3's | MACS3 v3.0.3 and v3.1.0, which write the same values |
@@ -328,9 +328,16 @@ mode writes the files of MACS3 v3.0.3 byte for byte; MACS2 2.2.9.1 as installed
 on the test machine differs from them in 3 of 683,342 and 18 of 256,600 summits.
 Through v1.2.6 the mode that follows MACS2 computed the slope in floating point
 with a larger rounding error than MACS's, and differed from MACS2 in 44 and 58.
-`--macs3-legacy-summits` still computes the slope that way and equals v3.1.0
-where the rounding agrees; for it RapidMACS is compiled without floating-point
-contraction (`-ffp-contract=off`), so that every build writes the same file
+With `--macs3` the exact slope differs from v3.1.0 in 9 of 561,577 and 49 of
+164,800 peaks on these libraries, each at a slope of exactly 0, where the value
+v3.1.0 computes is a rounding error. `--macs3-legacy-summits` computes the slope
+in floating point as v3.1.0 does on OpenBLAS 0.3.34 with the Haswell kernels
+(the library in NumPy 2.5.5's package), with the coefficients NumPy returns
+there and that kernel's order of additions, and writes v3.1.0's files byte for
+byte on both libraries; on other kernels v3.1.0 itself writes other files. It
+carries the coefficients for smoothing windows up to 1001 bp and refuses a
+wider one. RapidMACS is compiled without floating-point contraction
+(`-ffp-contract=off`), so that every build writes the same file
 ([release notes](docs/RELEASE_NOTES_v1.3.0.md)).
 In v1.2.0, where the default
 mode was the option `--macs2`, it was checked against MACS2 2.2.9.1 on 504 calls

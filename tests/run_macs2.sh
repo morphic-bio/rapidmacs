@@ -2,7 +2,10 @@
 # The default, --macs2 and --macs-version 3.0.3: the subpeaks and genome-size
 # names of MACS2 2.2.9.1; --macs3: the subpeaks of MACS3 3.1.0; both with the
 # smoothed slope computed exactly, and with --macs3-legacy-summits in floating
-# point; and the length options, by RapidMACS's and MACS's names,
+# point as MACS3 3.1.0 computes it on OpenBLAS's Haswell kernels (the references
+# of 3.1.0 are from that library: NumPy 2.5.5's package, on a processor for
+# which it selects those kernels, or with OPENBLAS_CORETYPE=Haswell); and the
+# length options, by RapidMACS's and MACS's names,
 # for every format. The references are MACS2's, MACS3 3.1.0's, and for the
 # subpeaks of --macs3 those of MACS3 main (1479c3c) with
 # paper/macs3-1479c3c-summit-slope.patch. Regenerate them with
@@ -12,8 +15,8 @@
 #   UPDATE_GOLDENS=fixed MACS3_FIXED=/path/to/patched/macs3
 # One reference is MACS3 3.0.3's with the Sandybridge kernels
 # (symmetric_summits_macs303_sandybridge; UPDATE_GOLDENS=sym303 with MACS3_303),
-# and one is RapidMACS's own, from the x86-64 build
-# (symmetric_summits_x86_64_legacy; UPDATE_GOLDENS=build writes it again).
+# and one is MACS3 3.1.0's with the Haswell kernels
+# (symmetric_summits_macs310_haswell; UPDATE_GOLDENS=sym310 with MACS3_310).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -122,18 +125,34 @@ for t in 1 8; do
     fail "symmetric summits, default: differs from MACS3 3.0.3 with the Sandybridge kernels at ${t} threads"
 done
 echo "PASS: summits with a smoothed slope of exactly 0: the default mode writes the file of MACS3 3.0.3 with the Sandybridge kernels (80 rows)"
-# --macs3-legacy-summits computes the slope in floating point with one running
-# sum, where a slope of exactly 0 comes out as a rounding error whose sign
-# places the summit. A compiler that fuses a multiplication and an addition
-# rounds differently and moves such summits; FP_CXXFLAGS in the Makefile
-# switches that off. The reference is the file of the x86-64 build, not of
-# MACS: every build of RapidMACS has to write it.
-"${CLI}" ${sym[@]+"${sym[@]}"} --macs3-legacy-summits -n x --macs3-frag-narrowpeak symb.np --macs3-frag-summits symb.sm >log 2>&1 || fail "symmetric summits, legacy: exit $?"
-ref="${GOLDEN}/symmetric_summits_x86_64_legacy"
-if [[ "${UPDATE_GOLDENS:-0}" == build ]]; then mkdir -p "${ref}"; cp symb.np "${ref}/x_peaks.narrowPeak"; cp symb.sm "${ref}/x_summits.bed"; fi
-cmp symb.np "${ref}/x_peaks.narrowPeak" && cmp symb.sm "${ref}/x_summits.bed" ||
-  fail "symmetric summits, legacy: this build places summits of zero slope differently from the x86-64 build (a compiler that fuses multiplication and addition does; see FP_CXXFLAGS in the Makefile)"
-echo "PASS: summits with a smoothed slope of exactly 0 are placed as by the x86-64 build (--macs3-legacy-summits)"
+# --macs3-legacy-summits computes the slope in floating point as MACS3 does on
+# OpenBLAS 0.3.34 with the Haswell kernels: numpy.linalg.pinv's weights on that
+# library (src/savgol_openblas_haswell.inc) and that kernel's order of additions.
+# The reference is the file MACS3 3.1.0 writes there, 55 of the 80 summits; with
+# the Sandybridge kernels MACS3 3.1.0 writes 40 rows and with the Prescott
+# kernels 52. Every build of RapidMACS has to write the 55. Regenerate with
+#   UPDATE_GOLDENS=sym310 MACS3_310=/path/to/macs3-3.1.0   (NumPy 2.5.5's package)
+if [[ "${UPDATE_GOLDENS:-0}" == sym310 ]]; then
+  OPENBLAS_CORETYPE=Haswell "${MACS3_310:?}" callpeak ${sym[@]+"${sym[@]}"} -n x --outdir ref_sym310 >ref.log 2>&1 || fail "MACS3 3.1.0 on the symmetric summits"
+  mkdir -p "${GOLDEN}/symmetric_summits_macs310_haswell"; cp ref_sym310/x_{peaks.narrowPeak,summits.bed} "${GOLDEN}/symmetric_summits_macs310_haswell/"
+fi
+ref="${GOLDEN}/symmetric_summits_macs310_haswell"
+for t in 1 8; do
+  "${CLI}" ${sym[@]+"${sym[@]}"} --macs3-legacy-summits -n x --macs3-frag-narrowpeak symb.np --macs3-frag-summits symb.sm --peak-caller-threads "${t}" >log 2>&1 || fail "symmetric summits, legacy: exit $?"
+  cmp symb.np "${ref}/x_peaks.narrowPeak" && cmp symb.sm "${ref}/x_summits.bed" ||
+    fail "symmetric summits, legacy: differs from MACS3 3.1.0 with the Haswell kernels at ${t} threads"
+done
+[[ "$(wc -l < symb.np)" == 55 ]] || fail "symmetric summits, legacy: $(wc -l < symb.np) rows, not 55"
+echo "PASS: summits with a smoothed slope of exactly 0: --macs3-legacy-summits writes the file of MACS3 3.1.0 with the Haswell kernels (55 rows)"
+# The option carries MACS3's weights for smoothing windows up to 1001 bp. A
+# wider window is refused, not computed some other way; --macs3 takes it.
+if "${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1500 --macs3-legacy-summits -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1; then
+  fail "--macs3-legacy-summits with a window of 1501 bp was not refused"
+fi
+grep -q -- "--macs3-legacy-summits: no weights for a smoothing window of 1501 bp" log || fail "no message for a window without weights: $(tail -n 2 log)"
+"${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1500 --macs3 -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1 || fail "--macs3 with a window of 1501 bp: exit $?"
+"${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1000 --macs3-legacy-summits -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1 || fail "--macs3-legacy-summits with a window of 1001 bp: exit $?"
+echo "PASS: --macs3-legacy-summits takes windows up to 1001 bp and refuses a wider one in one line"
 # The older single-end path, the paths that also write bedGraphs, and no other
 # options: --macs3 --call-summits is the same rule everywhere.
 for rule in fixed 310; do

@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include <omp.h>
+#include <zlib.h>
 
 namespace chromap {
 namespace peaks {
@@ -662,6 +664,99 @@ int SmoothedDerivativeSign(double x) {
   return (rounded > 0.0) - (rounded < 0.0);
 }
 
+// --macs3-legacy-summits: the smoothed slope as MACS3 computes it, in floating
+// point. MACS takes the weights from numpy.linalg.pinv, which returns
+// k/sum(k^2) with rounding errors that depend on the linear algebra library and
+// on the kernels it selects for the processor, and adds the products in that
+// library's dot product. RapidMACS carries the weights of one library, OpenBLAS
+// 0.3.34 with its Haswell kernels (the library of NumPy 2.5.5's package), for
+// the odd windows up to kSavgolMaxWindow, and adds in the order of that kernel.
+// With them it writes the files MACS3 3.1.0 writes on that library; with other
+// kernels MACS3 itself writes other files (docs/methodology.md, section 8.1).
+#include "savgol_openblas_haswell.inc"
+
+struct LegacySlopeTable {
+  std::vector<double> weights;  // windows 3, 5, ... one after the other
+  std::vector<size_t> start;    // by half window
+  bool ok = false;
+};
+
+uint64_t LittleEndian(const unsigned char* p, int bytes) {
+  uint64_t v = 0;
+  for (int i = bytes - 1; i >= 0; --i) v = (v << 8) | p[i];
+  return v;
+}
+
+const LegacySlopeTable& GetLegacySlopeTable() {
+  static LegacySlopeTable table;
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::vector<unsigned char> raw(kSavgolRawBytes);
+    uLongf size = static_cast<uLongf>(raw.size());
+    if (uncompress(raw.data(), &size, kSavgolZ, sizeof(kSavgolZ)) != Z_OK || size != raw.size()) return;
+    table.start.assign(static_cast<size_t>(kSavgolMaxWindow) / 2 + 1, 0);
+    size_t at = 0;
+    for (int32_t window = 3; window <= kSavgolMaxWindow; window += 2) {
+      const int32_t half = window / 2;
+      double denom = 0.0;
+      for (int32_t k = -half; k <= half; ++k) denom += static_cast<double>(k) * static_cast<double>(k);
+      table.start[static_cast<size_t>(half)] = table.weights.size();
+      const uint64_t centre_bits = LittleEndian(raw.data() + at, 8);
+      at += 8;
+      for (int32_t k = -half; k <= half; ++k) {
+        if (k == 0) {
+          double centre;
+          std::memcpy(&centre, &centre_bits, sizeof(centre));
+          table.weights.push_back(centre);
+          continue;
+        }
+        const uint32_t bits = static_cast<uint32_t>(LittleEndian(raw.data() + at, 4));
+        at += 4;
+        float difference;
+        std::memcpy(&difference, &bits, sizeof(difference));
+        table.weights.push_back(static_cast<double>(k) / denom + static_cast<double>(difference));
+      }
+    }
+    table.ok = at == raw.size();
+  });
+  return table;
+}
+
+// The weights of an odd window, or nullptr when the table has none.
+const double* LegacySlopeWeights(int32_t window) {
+  if (window < 3 || window > kSavgolMaxWindow || window % 2 == 0) return nullptr;
+  const LegacySlopeTable& table = GetLegacySlopeTable();
+  return table.ok ? table.weights.data() + table.start[static_cast<size_t>(window / 2)] : nullptr;
+}
+
+// cblas_ddot as OpenBLAS's Haswell kernel adds it: sixteen partial sums, each
+// with a fused multiply-add, joined pairwise, then the last n % 16 products
+// one after the other without fusing. Equal bit for bit to numpy.convolve on
+// that library for every odd window up to 2001 (tools/check_savgol_dot.py).
+// std::fma is exact on every machine.
+#if defined(__x86_64__) && defined(__GNUC__) && defined(__ELF__) && !defined(RAPIDMACS_NO_TARGET_CLONES)
+__attribute__((target_clones("fma", "default")))
+#endif
+void LegacySlopes(const double* x, size_t outputs, const double* w, int32_t window, double* out) {
+  const int32_t blocked = window & -16;
+  for (size_t i = 0; i < outputs; ++i) {
+    const double* v = x + i;
+    double acc[16] = {0.0};
+    for (int32_t j = 0; j < blocked; j += 16)
+      for (int32_t l = 0; l < 16; ++l) acc[l] = std::fma(v[j + l], w[j + l], acc[l]);
+    double h[4][2];
+    for (int q = 0; q < 4; ++q) {
+      h[q][0] = acc[4 * q] + acc[4 * q + 2];
+      h[q][1] = acc[4 * q + 1] + acc[4 * q + 3];
+    }
+    const double a0 = h[0][0] + h[1][0], a1 = h[0][1] + h[1][1];
+    const double b0 = h[2][0] + h[3][0], b1 = h[2][1] + h[3][1];
+    double dot = (a0 + b0) + (a1 + b1);
+    for (int32_t j = blocked; j < window; ++j) dot = dot + v[j] * w[j];
+    out[i] = dot;
+  }
+}
+
 // SignalProcessing.maxima of MACS. The slope is computed with integer weights,
 // so a slope of 0 is 0. The signs + 0 - then give two maxima at neighbouring
 // positions, as in MACS: MACS2's rules keep the first as the summit and 3.1.0's
@@ -669,13 +764,14 @@ int SmoothedDerivativeSign(double x) {
 // Where it is exactly 0 its result is a rounding error, which rounds to 0 at
 // most such positions and otherwise depends on the linear algebra library and
 // the processor (docs/methodology.md, section 8.1).
-// rounded_weights (--macs3-legacy-summits only): the weights k/sum(k^2) in
-// floating point, added in one running sum. Its rounding error is several
-// times that of MACS's dot product and often does not round to 0; under MACS2's
-// rules a positive one moves the summit by one base. The default mode computed
-// the slope this way through 1.1.4, and --macs2 in 1.2.0 to 1.2.6.
+// legacy_weights (--macs3-legacy-summits only): the slope in floating point
+// with the weights and the order of additions of MACS3 on OpenBLAS's Haswell
+// kernels (LegacySlopeWeights; the caller has checked that the window has
+// weights). Through v1.2.6 and in the first builds of v1.3.0 the option used
+// the weights k/sum(k^2) and one running sum, which is the arithmetic of no
+// MACS installation.
 std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
-                                       int32_t window_size, bool rounded_weights) {
+                                       int32_t window_size, bool legacy_weights) {
   std::vector<int32_t> maxima;
   if (signal.empty() || window_size < 1) return maxima;
   window_size = (window_size / 2) * 2 + 1;
@@ -708,23 +804,24 @@ std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
   }
   if (denom == 0.0) return maxima;
   std::vector<int8_t> signs(output_n, 0);
-  for (size_t i = 0; i < output_n; ++i) {
-    double derivative = 0.0;
-    if (rounded_weights) {
-      for (int32_t k = -half; k <= half; ++k) {
-        derivative +=
-            (static_cast<double>(k) / denom) *
-            static_cast<double>(padded[i + static_cast<size_t>(k + half)]);
-      }
-    } else {
+  const double* weights = legacy_weights ? LegacySlopeWeights(window_size) : nullptr;
+  if (weights != nullptr) {
+    const std::vector<double> values(padded.begin(), padded.end());
+    std::vector<double> slopes(output_n);
+    LegacySlopes(values.data(), output_n, weights, window_size, slopes.data());
+    for (size_t i = 0; i < output_n; ++i)
+      signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(slopes[i]));
+  } else {
+    for (size_t i = 0; i < output_n; ++i) {
       // k times a float is exact in a double, and so is the sum over a pileup.
+      double derivative = 0.0;
       for (int32_t k = -half; k <= half; ++k) {
         derivative += static_cast<double>(k) *
                       static_cast<double>(padded[i + static_cast<size_t>(k + half)]);
       }
       derivative /= denom;
+      signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(derivative));
     }
-    signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(derivative));
   }
   for (size_t i = 0; i + 1 < signs.size(); ++i) {
     if (static_cast<int>(signs[i + 1]) - static_cast<int>(signs[i]) > -1) continue;
@@ -855,6 +952,19 @@ std::vector<std::string> Macs3PeakNames(
 
 }  // namespace
 
+bool Macs3LegacySlopeWindowSupported(int32_t min_length) {
+  // MACS makes the window odd. A window of 1 has no slope and no maxima.
+  const int32_t window = (min_length / 2) * 2 + 1;
+  return min_length >= 1 && (window == 1 || LegacySlopeWeights(window) != nullptr);
+}
+
+std::string Macs3LegacySlopeWindowMessage(int32_t min_length) {
+  return "--macs3-legacy-summits: no weights for a smoothing window of " +
+         std::to_string((min_length / 2) * 2 + 1) + " bp. The option carries those of MACS3 for windows of 3 to " +
+         std::to_string(kSavgolMaxWindow) + " bp (the minimum peak length: --min-length, or the fragment length). "
+         "--macs3 computes the slope exactly for any window.";
+}
+
 static bool CollectMacs3FragNarrowPeakRowsImpl(
     const std::string& chrom_name, const Macs3BdgTrack& threshold_score,
     const Macs3BdgTrack& ppois,
@@ -870,6 +980,13 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       threshold_score.p.size() != threshold_score.v.size() ||
       ppois.p.size() != ppois.v.size() || treat.p.size() != treat.v.size() ||
       lambda.p.size() != lambda.v.size()) {
+    return false;
+  }
+  if (subpeaks == kMacs310Subpeaks && !Macs3LegacySlopeWindowSupported(min_length)) {
+    static std::once_flag said;
+    std::call_once(said, [&] {
+      std::fprintf(stderr, "%s\n", Macs3LegacySlopeWindowMessage(min_length).c_str());
+    });
     return false;
   }
   if (threshold_score.p.empty() || ppois.p.empty() || treat.p.empty() ||

@@ -939,6 +939,11 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
     *error = "invalid parameters for BAM peak calling";
     return false;
   }
+  if (SubpeakRule(pr.call_summits, pr.macs2_subpeaks, pr.macs310_subpeaks) == kMacs310Subpeaks &&
+      !Macs3LegacySlopeWindowSupported(pr.min_length)) {
+    *error = Macs3LegacySlopeWindowMessage(pr.min_length);
+    return false;
+  }
   if (!pr.bedgraph_prefix.empty()) {
     const std::string treat = pr.bedgraph_prefix + "_treat_pileup.bdg";
     const std::string lambda = pr.bedgraph_prefix + "_control_lambda.bdg";

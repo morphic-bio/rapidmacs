@@ -179,12 +179,13 @@ Sandybridge kernels (`OPENBLAS_CORETYPE=Sandybridge`;
 `tests/golden/macs2/symmetric_summits_macs303_sandybridge/`), one of the files
 MACS writes there: MACS2 2.2.9.1 and MACS3 3.0.3 with four settings of the
 kernels wrote five different sets of 80 rows on 2026-12-10.
-`--macs3-legacy-summits` computes the slope in floating point and is compared
-with the files of RapidMACS's own x86-64 build
-(`tests/golden/macs2/symmetric_summits_x86_64_legacy/`); a build whose compiler
-fuses a multiplication and an addition would place those summits one base away,
-and the Makefile compiles with `-ffp-contract=off` so that no build does. The
-MACS3 command:
+`--macs3-legacy-summits` computes the slope in floating point as MACS3 does on
+OpenBLAS 0.3.34 with the Haswell kernels and is compared with the file MACS3
+3.1.0 writes there, 55 rows
+(`tests/golden/macs2/symmetric_summits_macs310_haswell/`, made with
+`OPENBLAS_CORETYPE=Haswell` on NumPy 2.5.5's package); with the Sandybridge
+kernels MACS3 3.1.0 writes 40 rows and with the Prescott kernels 52. The MACS3
+command:
 
 ```sh
 macs3 callpeak -f BEDPE -t symmetric_summits.bedpe -g 1000000 -p 0.01 \

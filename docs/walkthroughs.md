@@ -148,8 +148,8 @@ an analysis without invalidating comparisons against work already done.
 ArchR and pycisTopic both call with `--nolambda --call-summits`. With
 `--call-summits` the subpeaks are by default those of MACS2 2.2.9.1, which these
 tools run by default. Add `--macs3` for those of MACS3 3.1.0, with the smoothed
-slope computed exactly (`--macs3-legacy-summits` computes it in floating point,
-as 3.1.0 does). The BED form:
+slope computed exactly (`--macs3-legacy-summits` computes it in floating point
+as 3.1.0 does on OpenBLAS's Haswell kernels, and writes 3.1.0's files there). The BED form:
 
 ```sh
 bin/rapidmacs --macs-profile signac-atac \

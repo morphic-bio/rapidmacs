@@ -55,8 +55,22 @@ README's section on byte identity.
   of MACS3 3.0.5 and later does; 1.2.0 to 1.2.6 kept it. The slope is still computed
   exactly, so every such summit is dropped on every machine, where MACS3 keeps those
   that a rounding error hides. The default mode keeps these summits, as MACS2 does.
-  `--macs3-legacy-summits` computes the slope in floating point, as 3.1.0 does.
+  `--macs3-legacy-summits` computes the slope in floating point as 3.1.0 does on one
+  library (next entry).
   `paper/macs3-1479c3c-summit-slope.patch` is now the change of the slope alone.
+- `--macs3-legacy-summits` writes the subpeaks of MACS3 3.1.0 as that program computes
+  them on OpenBLAS 0.3.34.237.2 with the Haswell kernels, the library in NumPy 2.5.5's
+  package. It uses the smoothing coefficients `numpy.linalg.pinv` returns there, carried
+  for smoothing windows up to 1001 bp (`src/savgol_openblas_haswell.inc`), and that
+  kernel's order of additions. On two whole libraries (the ArchR command on a PBMC
+  sample, the ENCODE ATAC-seq pipeline's command on GM12878) it writes the narrowPeak and
+  summit files of MACS3 3.1.0 run on that library, byte for byte (610,868 and 247,638
+  rows), where `--macs3` with the exact slope differs in 9 of 561,577 and 49 of 164,800
+  peaks; on the 80 summits of the test fixture it writes MACS3's 55 rows. On other
+  kernels MACS3 writes other files (40 and 52 rows on the fixture with those of two
+  other processors). A window above 1001 bp is refused. In 1.2.0 to 1.2.6 the option
+  used the coefficients k / sum(k²) and one running sum, the arithmetic of no MACS
+  installation, which differs from 3.1.0 in 48 and 86 peaks on the two libraries.
 - With `--call-summits` the default mode computes the smoothed slope exactly too.
   Through 1.2.6 the mode that follows MACS2 (the default through 1.1.4, `--macs2` in
   1.2.0 to 1.2.6) computed it in floating point with one running sum over the window.
@@ -69,18 +83,18 @@ README's section on byte identity.
   test machine differs from them in 3 and 18 summits, as it does from itself with the
   kernels of another processor ([docs/methodology.md](docs/methodology.md), section
   8.1).
-- The Makefile compiles with `-ffp-contract=off`. With `--call-summits`,
-  `--macs3-legacy-summits` computes the smoothed slope in floating point, as the mode
-  that follows MACS2 did through 1.2.6. A build
+- The Makefile compiles with `-ffp-contract=off`. Through 1.2.6 the mode that follows
+  MACS2, and in 1.2.0 to 1.2.6 also `--macs3-legacy-summits`, computed the smoothed slope
+  in floating point with one running sum. A build
   whose compiler fused a multiplication and an addition (the compilers' default on
   64-bit ARM, and on x86-64 with `-mfma` or `-march=native`) placed a summit whose slope
   is exactly 0 one base from where the x86-64 release places it: 32 of the 80 summits
   of the new test fixture, and 23 of 561,577 and 29 of 164,800 peaks on two whole
-  libraries. The releases tested (1.0.1, 1.1.1 to 1.1.3, 1.2.0 and 1.2.6) have this in
-  the mode that follows MACS2, and 1.2.0 and 1.2.6 also with `--macs3-legacy-summits`.
-  The x86-64 binary is the same with and without the flag, so its output is unchanged.
-  Measured on x86-64 by building with `-mfma`; not run on ARM. `make test` now compares
-  the place of these summits with the files of the x86-64 build.
+  libraries. The releases tested (1.0.1, 1.1.1 to 1.1.3, 1.2.0 and 1.2.6) have this.
+  In 1.3.0 the default mode and `--macs3` compute the slope exactly, and
+  `--macs3-legacy-summits` fuses only where the library it follows does, which the flag
+  keeps so. Measured on x86-64 by building with `-mfma`; not run on ARM. `make test`
+  compares the place of these summits with files of MACS.
 - `--reproducible-multifile`: with several BAMPE files, take the fragment length from
   the last treatment file, as MACS2 and MACS3 do. The default is unchanged (the mean
   over all the files). `--bam-treatment-mean macs3-last` is the older spelling.
