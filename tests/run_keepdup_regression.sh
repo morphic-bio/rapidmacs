@@ -33,8 +33,13 @@ for bad in 0 -1 1.5 2147483648 auto junk; do
     echo "FAIL: --keep-dup ${bad} was accepted" >&2
     exit 1
   fi
-  grep -Fq -- "--keep-dup must be 'all' or a positive integer" \
-    "${WORK}/bad.stderr"
+  # auto is a value of MACS that is not implemented; the others are no values at all.
+  if [[ "${bad}" == auto ]]; then
+    grep -Fq -- "--keep-dup auto is not implemented" "${WORK}/bad.stderr"
+  else
+    grep -Fq -- "--keep-dup must be 'all' or a positive integer" \
+      "${WORK}/bad.stderr"
+  fi
 done
 
 for value in 2 0 -1 auto junk; do

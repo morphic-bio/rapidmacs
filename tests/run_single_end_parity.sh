@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Single-end streaming path against frozen MACS3 3.0.3 references (3.1.0
 # writes the same files for these cases), at one and four threads; then the
-# announced unsorted fallback, stdin, and every refusal of SPEC_SINGLE_END.md
+# announced in-memory sort of unsorted files, stdin, and every refusal of SPEC_SINGLE_END.md
 # S4. Regenerate the references with MACS3=/path/to/macs3-3.0.3 UPDATE_GOLDENS=1.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/portable.sh"
@@ -88,16 +88,59 @@ for src in gz stdin; do
 done
 echo "PASS: single-end gzip and stdin input"
 
-# Unsorted BED: announced fallback to collect and sort, same files.
+# Unsorted BED, plain or gzip: an announced in-memory sort of the tags gives the files of the
+# sorted input. The treatment, the control or both may be out of order; standard input cannot
+# be read again. (The ENCODE pipelines pass tagAlign files in read-name order.)
 shuf --random-source=<(yes) "${WORK}/t.bed" > "${WORK}/t.shuffled.bed"
-out="${WORK}/unsorted"; mkdir -p "${out}"
-"${CLI}" -t "${WORK}/t.shuffled.bed" ${common[@]+"${common[@]}"} --outdir "${out}" --peak-caller-threads 4 \
+shuf --random-source=<(yes) "${WORK}/c.bed" > "${WORK}/c.shuffled.bed"
+gzip -c "${WORK}/t.shuffled.bed" > "${WORK}/t.shuffled.bed.gz"
+for spec in "t_k1 t.shuffled.bed - 1" "t_k1 t.shuffled.bed.gz - 1" "tc_k1 t.shuffled.bed c.shuffled.bed 2" \
+            "tc_k1 - c.shuffled.bed 1"; do
+  read -r golden t c announced <<<"${spec}"
+  if [[ "${t}" == - ]]; then t="${WORK}/t.bed"; else t="${WORK}/${t}"; fi
+  cargs=(); [[ "${c}" != - ]] && cargs=(-c "${WORK}/${c}")
+  for threads in 1 4; do
+    out="${WORK}/unsorted_${golden}_$(basename "${t}")_${c}_${threads}"; mkdir -p "${out}"
+    "${CLI}" -t "${t}" ${cargs[@]+"${cargs[@]}"} ${common[@]+"${common[@]}"} --outdir "${out}" \
+      --peak-caller-threads "${threads}" >"${out}/run.log" 2>&1
+    n="$(grep -c 'single-end BED records out of coordinate order; reading again and sorting the tags in memory' \
+         "${out}/run.log" || true)"
+    [[ "${n}" == "${announced}" ]] || {
+      echo "FAIL: unsorted BED ${golden} ($(basename "${t}"), ${c}) at ${threads} threads: ${n} announcements, expected ${announced}" >&2
+      exit 1; }
+    for f in se_peaks.narrowPeak se_summits.bed; do
+      cmp -s "${out}/${f}" "${GOLDEN}/${golden}/${f}" || {
+        echo "FAIL: unsorted BED ${golden} ($(basename "${t}"), ${c}) at ${threads} threads: ${f} differs from MACS3 3.0.3" >&2
+        exit 1; }
+    done
+  done
+done
+# The files of the older load-and-sort path, which still serves --macs-bed-load-sort.
+out="${WORK}/unsorted_loadsort"; mkdir -p "${out}"
+"${CLI}" -t "${WORK}/t.shuffled.bed" ${common[@]+"${common[@]}"} --outdir "${out}" --macs-bed-load-sort \
   >"${out}/run.log" 2>&1
-grep -q "out of coordinate order.*falling back to collect and sort" "${out}/run.log"
-grep -q "has no effect: the single-end load-and-sort path" "${out}/run.log"
 cmp -s "${out}/se_peaks.narrowPeak" "${GOLDEN}/t_k1/se_peaks.narrowPeak"
 cmp -s "${out}/se_summits.bed" "${GOLDEN}/t_k1/se_summits.bed"
-echo "PASS: unsorted single-end BED falls back with a message and gives the same files"
+# -B: the tracks of the unsorted input are those of the sorted input.
+for src in sorted unsorted; do
+  t="${WORK}/t.bed"; c="${WORK}/c.bed"
+  if [[ "${src}" == unsorted ]]; then t="${WORK}/t.shuffled.bed.gz"; c="${WORK}/c.shuffled.bed"; fi
+  out="${WORK}/bed_bdg_${src}"; mkdir -p "${out}"
+  "${CLI}" -t "${t}" -c "${c}" ${common[@]+"${common[@]}"} -B --SPMR --outdir "${out}" \
+    --peak-caller-threads 4 >"${out}/run.log" 2>&1
+done
+for f in se_peaks.narrowPeak se_summits.bed se_treat_pileup.bdg se_control_lambda.bdg; do
+  [[ -s "${WORK}/bed_bdg_sorted/${f}" ]] && cmp -s "${WORK}/bed_bdg_sorted/${f}" "${WORK}/bed_bdg_unsorted/${f}" || {
+    echo "FAIL: unsorted BED with -B: ${f} differs from that of the sorted input" >&2; exit 1; }
+done
+log="${WORK}/unsorted_bed_stdin.log"
+if "${CLI}" -t - ${common[@]+"${common[@]}"} --outdir "${WORK}/unsorted_bed_stdin" <"${WORK}/t.shuffled.bed" \
+     >"${log}" 2>&1; then
+  echo "FAIL: unsorted single-end BED on standard input was not refused" >&2; exit 1
+fi
+grep -q "not coordinate-sorted (stdin); sort it (sort -k1,1 -k2,2n)" "${log}" || {
+  echo "FAIL: the refusal of unsorted BED on standard input does not say so:" >&2; cat "${log}" >&2; exit 1; }
+echo "PASS: unsorted single-end BED is sorted in memory with a message and gives MACS3 3.0.3's files, with a control, gzip and -B too; stdin is refused"
 
 # Unsorted BAM: an announced in-memory sort of the tags gives the files of the sorted input.
 # The treatment, the control or both may be out of order; standard input cannot be read again.
@@ -167,7 +210,6 @@ refuse "Single-end BAM is read only by the streaming path" -t "${T_BAM}" -f BAM 
   --macs-bed-load-sort
 refuse "smaller than --extsize" -t "${WORK}/t.bed" -c "${WORK}/c.bed" -f BED --nomodel \
   --extsize 2000 --slocal 1000
-refuse "not coordinate-sorted" -t "${WORK}/t.bed" -c "${WORK}/t.shuffled.bed" -f BED --nomodel
 refuse "expected BAM input" -t "${WORK}/t.bed" -f BAM --nomodel
 echo "PASS: single-end refusals name what they refuse"
 

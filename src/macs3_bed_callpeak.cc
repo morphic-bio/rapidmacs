@@ -711,7 +711,9 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
   const int32_t max_gap =
       params.max_gap > 0
           ? params.max_gap
-          : (tags.detected_tag_size > 0 ? tags.detected_tag_size : params.extsize);
+          : params.tag_size > 0
+                ? params.tag_size
+                : (tags.detected_tag_size > 0 ? tags.detected_tag_size : params.extsize);
 
   std::vector<std::string> chrom_names;
   std::vector<Macs3BdgTrack> treat_tracks;
@@ -839,7 +841,7 @@ bool RunMacs3BedCallPeak(const std::string& bed_input,
     }
   }
   // MACS's callpeak applies PeakIO.filter_fc to its peaks, with 1 as the limit.
-  FilterMacs3FragNarrowPeakRowsByFoldEnrichment(&rows, 1.0);
+  FilterMacs3FragNarrowPeakRowsByFoldEnrichment(&rows, params.fold_enrichment_cutoff);
   record_stage("se_call_peaks", ppois_points, static_cast<int64_t>(rows.size()), "");
   const int64_t peak_rows = static_cast<int64_t>(rows.size());
   if (!WriteMacs3FragNarrowPeakRowsWithScoreCap(
@@ -963,7 +965,10 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
 
   const int32_t min_length = params.min_length > 0 ? params.min_length : params.extsize;
   const int32_t max_gap =
-      params.max_gap > 0 ? params.max_gap : (treat.tag_size > 0 ? treat.tag_size : params.extsize);
+      params.max_gap > 0
+          ? params.max_gap
+          : params.tag_size > 0 ? params.tag_size
+                                : (treat.tag_size > 0 ? treat.tag_size : params.extsize);
   Macs3FragPeakPipelineParams pr;
   pr.threshold_mode = params.threshold_mode;
   pr.qvalue_cutoff = params.qvalue_cutoff;
@@ -989,6 +994,7 @@ Macs3BedStreamStatus RunMacs3BedStreamCallPeak(const std::string& treatment,
   pr.byte_parity_summits = true;
   pr.name_prefix = params.name_prefix;
   pr.single_end_extsize = params.extsize;
+  pr.fold_enrichment_cutoff = params.fold_enrichment_cutoff;
   pr.bedgraph_prefix = params.bedgraph_prefix;
   pr.bedgraph_spmr = params.bedgraph_spmr;
   pr.bedgraph_spmr_macs2 = params.bedgraph_spmr_macs2;

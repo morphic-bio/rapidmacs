@@ -24,6 +24,12 @@ struct Macs3BedCallPeakParams {
   int32_t llocal_bp = 10000;
   int32_t min_length = 0;  // 0 = MACS default: fragment length d.
   int32_t max_gap = 0;     // 0 = MACS default: detected tag size.
+  // MACS's -s/--tsize: the tag size in place of the detected one (0 = detect).
+  // Without a model it is only the default of max_gap.
+  int32_t tag_size = 0;
+  // MACS's --fe-cutoff: peaks and subpeaks whose fold enrichment is below it
+  // are dropped before the rows are named (PeakIO.filter_fc).
+  double fold_enrichment_cutoff = 1.0;
   std::string keep_dup = "1";
   bool broad = false;
   double broad_cutoff = 0.1;

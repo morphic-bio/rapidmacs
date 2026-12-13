@@ -65,14 +65,18 @@ def option_checks(work, cli):
     out = work / "cli"
     out.mkdir(exist_ok=True)
     bad = out / "unsorted"
+    # Broad peaks are not implemented: the options are refused on their own, with -B too.
+    for flag in ("--broad", "--broad-cutoff"):
+        result = subprocess.run([cli, flag, "--bdg"], cwd=out, capture_output=True, text=True)
+        assert result.returncode == 2 and f"{flag} is not implemented" in result.stderr, flag
     for flag in ("--macs-profile", "--input-fragments", "--macs-bed-load-sort",
-                 "--broad", "--broad-cutoff", "--barcode-group-tsv", "--group-column",
+                 "--barcode-group-tsv", "--group-column",
                  "--macs-bed-expand-counts", "--macs-bed-out", "--macs-bed-out-dir", "--pileup-bdg",
                  "--frag-span-pileup-bdg", "--frag-lambda-bdg", "--frag-score-ppois-bdg",
                  "--frag-score-fe-bdg", "--macs3-frag-ppois-bdg", "--macs-bed-treat-bdg",
                  "--macs-bed-lambda-bdg", "--macs-bed-ppois-bdg", "--bdgpeakcall-input",
                  "--bdgpeakcall-output"):
-        args = [flag] if flag in ("--broad", "--macs-bed-load-sort", "--macs-bed-expand-counts") else [flag, "x"]
+        args = [flag] if flag in ("--macs-bed-load-sort", "--macs-bed-expand-counts") else [flag, "x"]
         result = subprocess.run([cli, *args, "--bdg"], cwd=out, capture_output=True, text=True)
         assert result.returncode and flag in result.stderr and "-B/--bdg" in result.stderr, flag
     # --cells is the list of the BED projection, which -B refuses above (--input-fragments).
@@ -82,16 +86,28 @@ def option_checks(work, cli):
     assert result.returncode and "--barcodes" in result.stderr, "--cells"
     for fmt, suffix in (("BEDPE", ""), ("FRAG", "\tbarcode\t1"), ("BED", "\t.\t0\t+")):
         bad.write_text(f"chr1\t90\t100{suffix}\nchr1\t10\t20{suffix}\n")
+        good = out / "sorted"
+        good.write_text(f"chr1\t10\t20{suffix}\nchr1\t90\t100{suffix}\n")
         for with_control in (False, True):
             args = [cli, "-B", "-f", fmt, "-t", str(bad), "-n", "x"]
             if fmt == "BED":
                 args.append("--nomodel")
             if with_control:
-                good = out / "sorted"
-                good.write_text(f"chr1\t10\t20{suffix}\nchr1\t90\t100{suffix}\n")
                 args[args.index(str(bad))] = str(good)
                 args += ["-c", str(bad)]
             result = subprocess.run(args, cwd=out, capture_output=True, text=True)
+            if fmt == "BED":
+                # A single-end BED file out of order, treatment or control, is read again and
+                # sorted in memory. The tracks are those of the sorted file.
+                assert result.returncode == 0 and "sorting the tags in memory" in result.stderr, result.stderr
+                want = [str(good) if a == str(bad) else "y" if a == "x" else a for a in args]
+                run(want, out)
+                for track in ("_treat_pileup.bdg", "_control_lambda.bdg"):
+                    assert (out / ("x" + track)).read_bytes() == (out / ("y" + track)).read_bytes(), track
+                    assert (out / ("x" + track)).stat().st_size > 0, track
+                for made in list(out.glob("x_*")) + list(out.glob("y_*")):
+                    made.unlink()
+                continue
             assert result.returncode and "sort the input" in result.stderr, (fmt, result.stderr)
             assert not list(out.glob("*.bdg")), fmt
     pe = FIX / "pe_fragments_t.chr21_20m_24m.bedpe.gz"

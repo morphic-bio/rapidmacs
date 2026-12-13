@@ -22,6 +22,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace chromap {
@@ -1379,6 +1380,99 @@ void ReadBamSorted(const std::string& path, const SingleEndStreamParams& params,
   pieces->push_back(std::move(head));
 }
 
+// A BED file out of coordinate order (the tagAlign files of the ENCODE
+// pipelines are in read-name order): the tags are read in one pass and sorted
+// per chromosome, and they then go through the same rings as the tags of a
+// sorted file, so the files written are those of the sorted input. MACS also
+// loads every tag and sorts it. This holds the whole input (12 bytes a tag); a
+// sorted file needs none of it. Standard input cannot be read again and stays
+// refused. first_lengths: the lengths of the first ten tags of the file as it
+// is, from which MACS takes the tag size.
+void ReadBedSorted(const std::string& path, const SingleEndStreamParams& params,
+                   std::vector<PieceResult>* pieces, std::vector<int32_t>* first_lengths) {
+  std::vector<std::string> names;  // in order of first appearance
+  std::unordered_map<std::string, int> index;
+  std::vector<std::vector<SeTag>> tags;
+  // A chromosome with lines is opened, as in a sorted file, even when none of
+  // its tags is counted; first holds its smallest start.
+  std::vector<int32_t> first;
+  PieceResult head;
+  {
+    BgzfSource source(path, params.threads);
+    std::string chrom;
+    int at = -1;
+    const char* line;
+    size_t n;
+    int64_t line_no = 0;
+    while (source.Next(&line, &n)) {
+      ++line_no;
+      BedTag tag;
+      const char* why = nullptr;
+      const LineKind kind = ParseBedLine(line, n, &tag, &why);
+      if (kind == LineKind::skip) continue;
+      if (kind == LineKind::error)
+        throw std::runtime_error(path + ": " + why + " (line " + std::to_string(line_no) + ")");
+      ++head.lines;
+      if (at < 0 || chrom.size() != tag.chrom_len ||
+          std::memcmp(chrom.data(), tag.chrom, tag.chrom_len)) {
+        chrom.assign(tag.chrom, tag.chrom_len);
+        auto it = index.find(chrom);
+        if (it == index.end()) {
+          it = index.emplace(chrom, int(names.size())).first;
+          names.push_back(chrom);
+          tags.emplace_back();
+          first.push_back(INT32_MAX);
+        }
+        at = it->second;
+      }
+      const int32_t five = tag.strand ? tag.end : tag.start;
+      first[at] = std::min(first[at], tag.start);
+      if (five >= 0 && first_lengths->size() < 10) first_lengths->push_back(tag.end - tag.start);
+      tags[at].push_back({tag.start, five, tag.strand});
+    }
+  }
+  const int n = int(names.size());
+  {
+    // Chromosomes are sorted in parallel. The order of equal positions does
+    // not change the result; the full key keeps the run reproducible.
+    std::atomic<int> next(0);
+    auto work = [&] {
+      for (int t; (t = next++) < n;)
+        std::sort(tags[t].begin(), tags[t].end(), [](const SeTag& a, const SeTag& b) {
+          return a.start != b.start ? a.start < b.start
+                                    : a.five != b.five ? a.five < b.five : a.strand < b.strand;
+        });
+    };
+    std::vector<std::thread> pool;
+    for (int w = 1; w < std::min(params.threads, n); ++w) pool.emplace_back(work);
+    work();
+    for (auto& t : pool) t.join();
+  }
+  const int workers = params.threads > 1 ? params.threads - 1 : 0;
+  std::unique_ptr<ChromPipeline> pipeline(workers ? new ChromPipeline(params, workers) : nullptr);
+  std::unique_ptr<TagSink> sink(workers ? nullptr : new TagSink(params, &head));
+  for (int t = 0; t < n; ++t) {
+    // BED carries no reference lengths: MACS3 uses INT_MAX.
+    if (pipeline)
+      pipeline->Begin(names[t], INT32_MAX);
+    else
+      sink->Begin(names[t], INT32_MAX, first[t]);
+    for (const SeTag& g : tags[t]) {
+      if (pipeline)
+        pipeline->Add(g.start, g.five, g.strand);
+      else
+        sink->Add(g.start, g.five, g.strand, 0);
+    }
+    std::vector<SeTag>().swap(tags[t]);
+  }
+  if (sink) sink->Close();
+  sink.reset();
+  if (pipeline) {
+    for (auto& piece : pipeline->Finish()) pieces->push_back(std::move(piece));
+  }
+  pieces->push_back(std::move(head));
+}
+
 bool ValidParams(const SingleEndStreamParams& params, std::string* error) {
   if (params.extsize < 1 || params.llocal < 1 || params.slocal < 0 || params.cap == 0 ||
       params.cap < -1) {
@@ -1461,6 +1555,28 @@ SingleEndStreamStatus StreamSingleEndBed(const std::string& path,
                     "again by whole chromosomes so that the duplicate cap stays exact\n",
             path.c_str(), (long long)kGuard);
     status = StreamBed(path, params, false, out, error, &again);
+  }
+  struct stat st;
+  const bool regular = path != "-" && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+  if (status == SingleEndStreamStatus::unsorted && regular) {
+    fprintf(stderr, "[RapidMACS] %s: single-end BED records out of coordinate order; reading "
+                    "again and sorting the tags in memory\n", path.c_str());
+    *out = SingleEndStream();
+    std::vector<PieceResult> pieces;
+    std::vector<int32_t> first_lengths;
+    try {
+      ReadBedSorted(path, params, &pieces, &first_lengths);
+    } catch (const std::exception& e) {
+      *error = e.what();
+      return SingleEndStreamStatus::error;
+    }
+    status = Collect(pieces, params, out, error);
+    out->readers = 1;
+    if (status == SingleEndStreamStatus::ok && !first_lengths.empty()) {
+      int64_t sum = 0;
+      for (int32_t len : first_lengths) sum += len;
+      out->tag_size = int32_t(sum / int64_t(first_lengths.size()));
+    }
   }
   return status;
 }
