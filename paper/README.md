@@ -157,3 +157,6 @@ directory, or a host other than the one the paper reports.
 of the container image in which RapidMACS v1.3.0 was timed against MACS2
 2.2.9.1, MACS3 3.0.3 and MACS3 3.1.0, with every input of the build fixed by
 digest, checksum or version. See `container/README.md`.
+
+The run records of that benchmark are in
+`results/20261211T120946Z_container_sessions/`.

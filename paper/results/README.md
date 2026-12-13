@@ -44,3 +44,11 @@ released against 748.49 s. Supplementary S2 states this.
 The 2026-08-12 run also measured released MACS3 on the Chromap-realigned bulk
 ATAC **fragments** file: 342.94 s, 77,316 peaks. There is no RapidMACS arm for
 that input, so it is not a row in any table. It is kept because it was measured.
+
+## Container sessions, December 2026
+
+`20261211T120946Z_container_sessions/` holds the run records of the benchmark in
+which RapidMACS v1.3.0 was timed against MACS2 2.2.9.1, MACS3 3.0.3 and MACS3
+3.1.0 in one container image (`../container`): every run, with its command,
+time, memory and output checksums, and the median of every line. It has a
+README of its own. Everything above describes the measurements of August 2026.
