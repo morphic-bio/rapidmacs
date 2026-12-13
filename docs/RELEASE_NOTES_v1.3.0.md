@@ -182,15 +182,59 @@ With `--nolambda`, a control that shares no chromosome with the treatment made
 earlier releases write empty peak files and report success. The call is now
 refused, as it already was without `--nolambda`, and as MACS refuses it.
 
-## Unsorted single-end BAM
+## Unsorted single-end input
 
-A single-end BAM file that is not coordinate-sorted was refused through v1.2.6.
-It is now read a second time: its tags are held in memory and sorted by
-chromosome and position, as MACS3 sorts them, and the call goes on. The files
-written, `-B` tracks included, are those of the sorted file, and the run says
-on stderr that it sorted. This holds every tag in memory, 12 bytes each, which
-sorted input never needs. Unsorted standard input cannot be read a second time
-and is still refused, as is unsorted single-end BED with a control.
+A single-end BAM file that is not coordinate-sorted was refused through v1.2.6,
+and an unsorted BED file was refused with a control or with `-B` and otherwise
+handed to the older single-end path. Both are now read a second time: the tags
+are held in memory and sorted by chromosome and position, as MACS3 sorts them,
+and the call goes on, for the treatment and the control, plain or
+gzip-compressed, with `-B` and with several threads. The files written, `-B`
+tracks included, are those of the sorted file, and the run says on stderr that
+it sorted. This holds every tag in memory, 12 bytes each, which sorted input
+never needs. Unsorted standard input cannot be read a second time and is still
+refused.
+
+One thing depends on the order of the file, in MACS as here: the tag size is
+the mean length of the first ten tags as the file gives them, and it is the
+default of `--max-gap`. A file whose reads differ in length can therefore give
+other peaks in another order. `-s N` or `--max-gap N` fixes the value.
+
+## The command line of MACS: `rapidmacs callpeak`
+
+Tools that call peaks run `macs2 callpeak ...` and read the files MACS names.
+Through v1.2.6 RapidMACS refused the word `callpeak`, wrote MACS's file names
+on BAMPE and BEDPE only when each path was given, and did not know several of
+MACS's options, so it reproduced the files of such a command only when someone
+rewrote the command. From this release:
+
+- `rapidmacs callpeak ...` takes the command line as it is. After the word the
+  defaults are MACS's: `-f AUTO` (BAM or BED by content, never a paired
+  format), `-q 0.05` on every format, `-n NA`, the working directory.
+- Every input format writes `OUTDIR/NAME_peaks.narrowPeak` and
+  `OUTDIR/NAME_summits.bed`, and with `-B` `OUTDIR/NAME_treat_pileup.bdg` and
+  `OUTDIR/NAME_control_lambda.bdg`. `NAME` is used as given: `-n out/rep1`
+  writes `out/rep1_peaks.narrowPeak` and names the peaks `out/rep1_peak_1`.
+  `NAME_peaks.xls` is not written.
+- `rapidmacs --version` prints `rapidmacs 1.3.0`, and `rapidmacs callpeak -h`
+  the options of MACS with what is done with each. ArchR accepts a MACS2 only
+  if that text holds `--shift SHIFT`.
+- Every option of `macs2 callpeak` 2.2.9.1 and `macs3 callpeak` 3.1.0 is
+  supported, accepted without effect, or refused in one line with exit code 2;
+  [docs/cli.md](cli.md#rapidmacs-callpeak-the-command-line-of-macs) has the
+  table. An option is accepted without effect only where MACS's own output does
+  not depend on it. `--fe-cutoff`, `-s`/`--tsize`, `--max-count`, `--threads`
+  and `-f AUTO` are new; `--broad` and `--broad-cutoff`, which earlier releases
+  accepted and ignored on paired-end input and fragment files, are refused.
+- Without the word, a command keeps its meaning. Three things change there
+  too: the options above are known; `-n` or `--outdir` alone asks for the peak
+  call on BAMPE and BEDPE as it does on fragment files; and single-end input
+  without `--nomodel` is refused with exit code 2 before anything is printed.
+
+The README's section
+[In place of `macs2 callpeak` in a pipeline](../README.md#in-place-of-macs2-callpeak-in-a-pipeline)
+says what a pipeline cannot get from RapidMACS: the `.xls` file, model
+building, broad peaks and the other subcommands, `bdgcmp` among them.
 
 ## Library
 
@@ -198,7 +242,10 @@ The API's defaults do not change. The library has no modes; a caller sets the
 fields that the command line sets for each mode ([docs/api.md](api.md)).
 `Macs3FragPeakPipelineParams` and `Macs3BedCallPeakParams` gain two fields for
 `--SPMR`, both false by default: `bedgraph_spmr`, and `bedgraph_spmr_macs2` for
-MACS2's values.
+MACS2's values. `Macs3BedCallPeakParams` also gains `tag_size` (MACS's `-s`; 0,
+the default, takes the size from the file) and `fold_enrichment_cutoff` (MACS's
+`--fe-cutoff`; 1.0 by default, as before). `include/rapidmacs/version.h` holds
+the version that `--version` prints.
 
 ## Barcode selection on fragment files
 
@@ -228,7 +275,25 @@ without an output option asks for the peak call and writes
   under the new flag names. All 56 wrote the narrowPeak and summit files of
   v1.2.6, byte for byte.
 - `make test`, with new cases for fragment files in each mode, for unsorted
-  single-end BAM and for `--SPMR`.
+  single-end BAM and BED, for `--SPMR` and for `rapidmacs callpeak`
+  (`tests/run_callpeak_cli.sh`).
+- `rapidmacs callpeak` against MACS on 25 argument lists given to both word for
+  word (MACS2 2.2.9.1, MACS3 v3.0.3 and v3.1.0; BEDPE, BAMPE, fragment files,
+  single-end BED and BAM; with and without a control): the 104 files MACS wrote,
+  bedGraphs included and `NAME_peaks.xls` left out, byte for byte. Where an
+  option is accepted without effect, MACS's own files were the same with and
+  without it.
+- ArchR 1.0.3 with RapidMACS as its `pathToMacs2`, on a 10x Multiome PBMC sample
+  (2,881 cells, 18 calls): ArchR's test of the program passes; 17 of the 18
+  summit files are those of MACS2 2.2.9.1, byte for byte. The 18th has 142,034
+  of MACS2's 142,035 summits. MACS2 writes that file too when its OpenBLAS uses
+  the kernels of Sandybridge or Prescott, and the other with those of Haswell,
+  as MACS3 v3.0.3 does on the test machine.
+- The MACS2 task of the ENCODE ATAC-seq pipeline v2.2.3 with `macs2` being
+  RapidMACS, on 49,794,722 tags in an unsorted gzip-compressed tagAlign file: the
+  task's narrowPeak file (254,780 rows) and the four files it takes from `macs2`
+  are those of MACS2 2.2.9.1, byte for byte. The pipeline's other tasks were not
+  run; its signal-track task needs `macs2 bdgcmp`.
 - `-B --SPMR`: both tracks, byte for byte, against MACS2 2.2.9.1 in the default
   mode and against MACS3 v3.1.0 with `--macs3`, on 45 calls of the five input
   formats with and without a control and on 333 small random libraries. On

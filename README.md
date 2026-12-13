@@ -52,10 +52,13 @@ replacement for MACS3.
 
 - **Implemented:** narrow `callpeak` on paired-end fragment, BAMPE, and BEDPE
   input, and on single-end BED or BAM with `--nomodel` (`-f BED`, `-f BAM`);
-  treatment-only or matched control; `--nolambda`; `--call-summits`.
+  treatment-only or matched control; `--nolambda`; `--call-summits`. `rapidmacs
+  callpeak ...` takes the command line of `macs2 callpeak` and `macs3 callpeak`
+  ([below](#in-place-of-macs2-callpeak-in-a-pipeline)).
 - **Not implemented:** broad peak calling, which is a separate algorithm with
   its own pair of cutoffs and region-linking pass; single-end fragment-size
-  model building; every other subcommand.
+  model building; every other subcommand. A call that asks for one of these is
+  refused; none is accepted and ignored.
 
 BAMPE, BEDPE, and fragment tables give both ends of each fragment. A
 single-end read identifies one fragment end. In model-based single-end
@@ -71,12 +74,11 @@ the local background windows) to curves that are written in coordinate
 order. The input is not sorted and no array holds one entry per read. An
 uncompressed BED file and a BAM, indexed or not, are cut inside chromosomes, so
 `--peak-caller-threads` readers work in parallel. Compressed BED and standard
-input are read by one reader. Unsorted input is sorted in memory, and the caller
-says so: BED by collecting and sorting the tags, a BAM file by reading it again
-and sorting its tags by chromosome, as MACS3 does. This holds every tag in
-memory, which sorted input never needs. Unsorted standard input, and unsorted
-BED with a control, are refused. Single-end calls take one treatment and at
-most one control file.
+input are read by one reader. An unsorted BED or BAM file, treatment or control,
+is sorted in memory, and the caller says so: the file is read again and its tags
+are sorted by chromosome, as MACS3 does. This holds every tag in memory, which
+sorted input never needs. Unsorted standard input cannot be read again and is
+refused. Single-end calls take one treatment and at most one control file.
 
 On coordinate-sorted BAMPE input, the v1.1 peak caller builds pileup and
 background counts as it reads the alignments. It stores runs of constant
@@ -149,6 +151,11 @@ bin/rapidmacs --preset shiftTAG -f FRAG -t fragments.tsv.gz -g hs \
 # out/atac_summits.bed; the minimum length and the gap are MACS3's defaults.
 # Keep the -q: without a cutoff a fragment-file call uses -p 1e-5 here.
 bin/rapidmacs -f FRAG -t fragments.tsv.gz -g hs -q 0.05 -n atac --outdir out
+
+# A MACS command line as it is: put rapidmacs in place of macs2 or macs3.
+# After the word callpeak the defaults are MACS's too (-f AUTO, -q 0.05, -n NA).
+bin/rapidmacs callpeak -t tags.bed.gz -f BED -g hs -n atac --outdir out \
+  --nomodel --shift -75 --extsize 150 --keep-dup all --call-summits -B --SPMR
 
 # ChIP-seq: the chip preset requires a control.
 bin/rapidmacs --preset chip -t ctcf.bam -c input.bam \
@@ -631,6 +638,77 @@ Regression goldens cover caps 1, 2, and 5 as well as uncapped input.
 Because the files are identical, the substitution can be made part-way through
 an established analysis without putting earlier comparisons in question.
 
+## In place of `macs2 callpeak` in a pipeline
+
+Tools that call peaks run `macs2 callpeak ...` or `macs3 callpeak ...` and read
+the files MACS names. `rapidmacs callpeak ...` takes that command line as it is
+and writes those files, so the program can be put where the tool expects MACS:
+as the path the tool is given (ArchR's `pathToMacs2`), or as a file named
+`macs2` early on `PATH` (the ENCODE pipelines call `macs2` by name).
+
+```sh
+rapidmacs callpeak -t rep1.tagAlign.gz -f BED -n out/rep1 -g hs -p 0.01 \
+  --shift -75 --extsize 150 --nomodel -B --SPMR --keep-dup all --call-summits
+```
+
+After the word `callpeak`:
+
+- The defaults are MACS's: `-f AUTO` (BAM or BED by content), `-q 0.05`,
+  `-n NA`, the working directory.
+- The output is `OUTDIR/NAME_peaks.narrowPeak` and `OUTDIR/NAME_summits.bed`, and
+  with `-B` `OUTDIR/NAME_treat_pileup.bdg` and `OUTDIR/NAME_control_lambda.bdg`,
+  on every input format. `NAME` may hold a directory, as the ENCODE pipelines
+  write it, and the peaks are named with it as MACS names them.
+- `rapidmacs --version` and `rapidmacs callpeak -h` answer as a tool's check of
+  its MACS expects: a version line, and the option list with `--shift SHIFT`.
+- Every option of `macs2 callpeak` 2.2.9.1 and `macs3 callpeak` 3.1.0 is either
+  supported, or accepted because it does not change what MACS writes on such a
+  call (`--verbose`, `--tempdir`, `--buffer-size`, the options of the model with
+  `--nomodel`), or refused in one line with exit code 2. The
+  [CLI reference](docs/cli.md#rapidmacs-callpeak-the-command-line-of-macs) lists
+  each one. No option that changes MACS's output is accepted and ignored.
+- The values are those of MACS2 2.2.9.1 and MACS3 v3.0.3 by default and those
+  of MACS3 v3.1.0 with `--macs3` ([Byte identity](#byte-identity)).
+
+What a pipeline cannot get from RapidMACS:
+
+- `NAME_peaks.xls`, the model script and `--cutoff-analysis` are not written. A
+  tool that reads the `.xls` file needs MACS.
+- Single-end input needs `--nomodel`; a command that lets MACS build its model
+  is refused.
+- `--broad`, `--keep-dup auto`, `--down-sample`, `--ratio`, `--trackline` and
+  the formats SAM, ELAND and BOWTIE are refused.
+- `callpeak` is the only subcommand. A step that runs `macs2 bdgcmp`, such as
+  the signal-track task of the ENCODE ATAC-seq pipeline, or `macs2 bdgpeakcall`,
+  `pileup` or `filterdup`, needs MACS; RapidMACS refuses the word in one line.
+- An unsorted single-end file is read twice and its tags are held in memory.
+  Paired formats and fragment files must be sorted by coordinate, except BAMPE,
+  which has its announced fallback.
+- Several BAMPE files after one `-t`: add `--reproducible-multifile` for MACS's
+  output on the files as given ([Scope](#scope)).
+
+Run inside two tools on 2026-12-13, against MACS2 2.2.9.1 on the same machine:
+
+- **ArchR 1.0.3.** `addReproduciblePeakSet` with RapidMACS as `pathToMacs2`
+  (through a script that records each call), on a 10x Multiome PBMC sample of
+  2,881 cells in 9 clusters. ArchR's test of the program passes and its 18
+  calls end with exit code 0. For 17 of them the summit file, which is the file
+  ArchR reads, and the narrowPeak file are those MACS2 writes on the same
+  insertions with the same options, byte for byte. For the 18th (10,393,052
+  insertions) RapidMACS writes 142,034 of MACS2's 142,035 summits. On that call
+  MACS2's own file depends on the processor whose kernels its OpenBLAS uses:
+  with `OPENBLAS_CORETYPE=Haswell` it writes 142,035 summits, and with
+  `Sandybridge` or `Prescott` it writes RapidMACS's file.
+- **The ENCODE ATAC-seq pipeline's MACS2 task** (v2.2.3,
+  `src/encode_task_macs2_atac.py`), with `macs2` on `PATH` being RapidMACS, on
+  49,794,722 tags in a gzip-compressed tagAlign file that is not sorted by
+  coordinate. The task's narrowPeak file (254,780 rows) and the four files it
+  takes from `macs2` are those of MACS2 2.2.9.1, byte for byte. Only this task
+  was run, not the pipeline, and the pipeline pins MACS2 2.2.4, which was not
+  compared.
+
+Signac and pycisTopic have not been run with RapidMACS in place of MACS.
+
 ## Testing
 
 ```sh
@@ -638,6 +716,7 @@ make test                    # unit + ATAC + ChIP-seq + CUT&RUN smokes
 make test-unit               # C++ unit tests
 make test-singleton-parity   # BED singleton strands, P/q modes and keep-dup
 make test-frag-max-count     # FRAG caps 1/2/5 and uncapped original-MACS3 goldens
+make test-callpeak           # rapidmacs callpeak: MACS's command line, names and options
 make test-macs3-frag-100k    # FRAG golden
 make test-chipseq            # public ENCODE BAMPE treatment/input fixture
 make test-cutrun             # public GEO BAMPE CTCF/IgG fixture

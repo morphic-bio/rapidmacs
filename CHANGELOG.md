@@ -93,6 +93,47 @@ README's section on byte identity.
   Peak and summit files do not change.
 - A control that shares no chromosome with the treatment is now refused with
   `--nolambda` too. Through 1.2.6 such a call wrote empty files and reported success.
+- **`rapidmacs callpeak ...` takes the command line of `macs2 callpeak` and `macs3
+  callpeak`.** Through 1.2.6 the word was an unknown argument, so a tool that runs
+  `macs2 callpeak ...` (ArchR, the ENCODE pipelines) could not run RapidMACS in its
+  place. After the word the defaults are MACS's (`-f AUTO`, which tells BAM from BED
+  by content; `-q 0.05`, on fragment files too; `-n NA`; the working directory) and
+  every input format writes `OUTDIR/NAME_peaks.narrowPeak` and
+  `OUTDIR/NAME_summits.bed`, with `-B` also `NAME_treat_pileup.bdg` and
+  `NAME_control_lambda.bdg`. `NAME` is used as given, so `-n dir/rep1` writes
+  `dir/rep1_peaks.narrowPeak` and names the peaks `dir/rep1_peak_1`, as MACS does;
+  `OUTDIR` is created with its parents. Single-end calls write no summary table after
+  the word unless `--macs-bed-summary` names one. Without the word nothing changes
+  except the next three points.
+- `rapidmacs --version` prints `rapidmacs 1.3.0`. `rapidmacs callpeak -h` prints the
+  options of MACS and what is done with each; its usage line holds `--shift SHIFT`,
+  which ArchR looks for before it accepts a MACS2.
+- Every option of `macs2 callpeak` 2.2.9.1 and `macs3 callpeak` 3.1.0 is now
+  supported, accepted because it does not change what MACS writes on such a call, or
+  refused in one line with exit code 2 ([docs/cli.md](docs/cli.md)). New under MACS's
+  names: `--fe-cutoff X` (peaks below the fold enrichment are left out, as in MACS),
+  `-s`/`--tsize N` (single-end tag size, the default of `--max-gap`), `--max-count N`
+  (= `--frag-pileup-max-count N` on fragment files), `--threads N`
+  (= `--peak-caller-threads N`), `-f AUTO`. Accepted without effect: `--verbose`,
+  `--tempdir`, `--buffer-size`, `--process-backend`, `--seed`, and, on paired-end
+  input or with `--nomodel`, `--bw`, `--d-min`, `-m`/`--mfold` and `--fix-bimodal`.
+  Refused: `--broad`, `--broad-cutoff`, `--keep-dup auto`, `--down-sample`, `--ratio`,
+  `--trackline`, `--cutoff-analysis`, the formats SAM, ELAND and BOWTIE, and the
+  other subcommands of MACS. `--broad` and `--broad-cutoff` were accepted and
+  ignored on BAMPE, BEDPE and fragment files through 1.2.6, which wrote narrow
+  peaks for them. Single-end input without `--nomodel` is refused before anything
+  else is printed, with exit code 2 (it was 1).
+- On BAMPE and BEDPE, `-n NAME` or `--outdir DIR` without an output option asks for
+  the peak call and writes MACS's file names, as on fragment files. Such a call used
+  to print the usage text.
+- A single-end BED file that is not coordinate-sorted is read a second time and its
+  tags are sorted in memory, as an unsorted BAM file is: plain or gzip-compressed,
+  treatment and control, with `-B` and with several threads. The output is that of
+  the sorted file given the same tag size. Through 1.2.6 an unsorted BED file fell
+  back to the older single-end path, and was refused with a control or with `-B`.
+  The tag size is the mean length of the first ten tags of the file as it is given,
+  in MACS too, so a file in another order can have another default `--max-gap`; `-s`
+  fixes it. Unsorted standard input is still refused.
 
 ## 1.2.6 (2026-12-05)
 

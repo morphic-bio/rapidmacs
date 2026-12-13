@@ -7,7 +7,52 @@ those of MACS3 v3.1.0 with `--macs3` (the README's section on byte identity says
 which version each mode reproduces on each input).
 
 `rapidmacs --help` prints the full flag list. This page explains what the
-flags mean and which ones you actually need.
+flags mean and which ones you actually need. `rapidmacs --version` prints
+`rapidmacs` and the version.
+
+## `rapidmacs callpeak`: the command line of MACS
+
+With `callpeak` as its first word, `rapidmacs` takes the command line of
+`macs2 callpeak` and `macs3 callpeak` as it is, so a pipeline that runs
+`macs2 callpeak ...` can run RapidMACS in its place:
+
+```sh
+rapidmacs callpeak -t tags.tagAlign.gz -f BED -n out/rep1 -g hs -p 0.01 \
+  --shift -75 --extsize 150 --nomodel -B --SPMR --keep-dup all --call-summits
+```
+
+After the word, the defaults and the output are MACS's, on every input format:
+
+- `-f AUTO` is the default: a BAM file or a BED file, told apart by content, and
+  never a paired format, as in MACS. Standard input needs `-f`.
+- The files are `OUTDIR/NAME_peaks.narrowPeak` and `OUTDIR/NAME_summits.bed`,
+  and with `-B` `OUTDIR/NAME_treat_pileup.bdg` and `OUTDIR/NAME_control_lambda.bdg`.
+  `NAME` is `NA` without `-n`, `OUTDIR` the working directory without
+  `--outdir`; `OUTDIR` is created with its parents. `NAME` is used as given, so
+  `-n out/rep1` writes `out/rep1_peaks.narrowPeak` and names the peaks
+  `out/rep1_peak_1`, as MACS does.
+- A fragment file without `-q` or `-p` is called at a q-value of 0.05, MACS3's
+  default (without the word it is `-p 1e-5`).
+- Single-end calls write no `*_chromap_macs_bed_summary.tsv` unless
+  `--macs-bed-summary PATH` asks for it.
+
+`NAME_peaks.xls` and the model script are not written. The options of this page
+are accepted after the word too, `--macs3` among them.
+
+`rapidmacs callpeak -h` prints this list. Every option of `macs2 callpeak`
+2.2.9.1 and `macs3 callpeak` 3.1.0 is in one of three classes:
+
+| Options of MACS | What RapidMACS does |
+|---|---|
+| `-t`, `-c`, `-f {AUTO,BAM,BED,BAMPE,BEDPE,FRAG}`, `-g`, `--keep-dup N` or `all`, `--barcodes`, `--outdir`, `-n`, `-B`, `--SPMR`, `--nomodel`, `--shift`, `--extsize`, `-q`, `-p`, `--scale-to`, `--to-large`, `--nolambda`, `--slocal`, `--llocal`, `--max-gap`, `--min-length`, `--call-summits`, `--fe-cutoff`, `--threads`; `-s` on single-end input; `--max-count` on fragment files | Supported, with MACS's meaning. `--threads N` is `--peak-caller-threads N`; the output does not depend on it |
+| `--verbose`, `--tempdir`, `--buffer-size`, `--process-backend`; `--seed`; `--bw`, `--d-min`, `-m`/`--mfold`, `--fix-bimodal` on paired-end input or with `--nomodel`; `-s` on paired-end input; `--max-count` on input other than fragment files | Accepted, no effect: they do not change what MACS writes on such a call either. The run names each one that could be mistaken for a setting (`--seed`, the options of the model, `-s`, `--max-count`) |
+| `--broad`, `--broad-cutoff`, `--keep-dup auto` (except on fragment files, where MACS3 reads every value as `all`), `--down-sample`, `--ratio`, `--trackline`, `--cutoff-analysis`, `-f SAM`, `ELAND`, `ELANDMULTI`, `ELANDEXPORT` or `BOWTIE`; single-end input without `--nomodel`; the other subcommands (`bdgcmp`, `bdgpeakcall`, `pileup`, ...) | Not implemented: one line on stderr and exit code 2, no output file. With or without the word `callpeak` |
+
+Several files after one `-t` or `-c` are read as MACS reads them where the
+format takes several files: BAMPE, and BEDPE as plain or bgzip-compressed text.
+The fragment length is then the mean over all the treatment files, which gives
+MACS's output for the merged file; `--reproducible-multifile` takes it from the
+last file, as MACS does, and the run says which was used.
 
 ## Choosing an invocation
 
@@ -40,9 +85,10 @@ parsing, so **any explicit flag placed after it wins**. Put `--preset` first.
 | `-c`, `--control` | Matched input or IgG control. Required by `--preset chip`. For BAMPE peak calls, supply one or more coordinate-sorted BAMs. |
 | `--bam-treatment-mean {pooled,macs3-last}` | BAMPE peak calls. The default `pooled` divides total treatment fragment bases by total treatment fragments before duplicate capping. `macs3-last` uses the pre-cap mean of the final treatment path in command-line order. |
 | `--reproducible-multifile` | Several BAMPE files: the same as `--bam-treatment-mean macs3-last`. MACS2 and MACS3 take the fragment length from the last treatment file, so this reproduces their output for the same files in the same order. Without it the output equals theirs for the merged file and does not depend on the order. |
-| `-f`, `--format {FRAG,BAMPE,BEDPE}` | Input format. Default `FRAG`. |
+| `-f`, `--format {FRAG,BAMPE,BEDPE,BED,BAM,AUTO}` | Input format. Default `FRAG`; after the word `callpeak`, `AUTO` (BAM or BED by content). MACS's other formats (`SAM`, `ELAND`, `ELANDMULTI`, `ELANDEXPORT`, `BOWTIE`) are refused. |
 | `-n`, `--name NAME` | Peaks are named `<NAME>_peak_<i>`. Defaults to `NA`, as MACS3 does. |
-| `--keep-dup {all,N}` | Keep all duplicate coordinates, or at most `N`. Default `1`. BAMPE/BEDPE/BED only — FRAG counts are already collapsed, so FRAG always keeps all and a non-`all` value warns and is overridden. |
+| `--keep-dup {all,N}` | Keep all duplicate coordinates, or at most `N`. Default `1`. BAMPE/BEDPE/BED only — FRAG counts are already collapsed, so FRAG always keeps all and a non-`all` value warns and is overridden. `--keep-dup auto` is refused on the other formats. |
+| `-s`, `--tsize N` | Single-end input: the tag size, in place of the mean length of the first ten tags of the file. As in MACS it is the default of `--max-gap` and nothing else. No effect on paired-end input, where MACS takes the fragment length; the run says so. |
 
 `-f FRAG` auto-detects two schemas and reads the duplicate count from the
 right column:
@@ -76,6 +122,7 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--macs3`, `--macs-version 3.1.0` | off | the output of MACS3 3.1.0: its `-g` sizes, its fragment-file summits, and with `--call-summits` its subpeaks, with the smoothed slope computed exactly. From 1.2.0 to 1.2.6 this mode was the default. Naming both modes in one command is refused |
 | `--call-summits` | off | the smoothed-signal subpeak algorithm of the version chosen: MACS2 and MACS3 through 3.0.4 by default, MACS3 3.1.0 with `--macs3`. A summit whose smoothed slope is exactly 0 is kept by the first set of rules and dropped by the second ([methodology](methodology.md), section 8.1); emits `1a`, `1b`, … names |
 | `--macs3-legacy-summits` | off | with `--call-summits`: the smoothed slope in floating point, as MACS3 3.0.5 to 3.1.0 compute it. A slope of exactly 0 then comes out as a rounding error, and a summit there is kept or dropped by it; in MACS3 the outcome depends on the processor, so this option equals 3.1.0 on some inputs and machines and not on others ([methodology](methodology.md), section 8.1). Implies `--macs3`; refused with `--macs2` |
+| `--fe-cutoff X` | 1.0 | lowest fold enrichment of a reported peak, as in MACS: peaks whose summit has a lower one are left out, and the others are numbered in order. Every MACS-style peak call (not the binned caller of `--out-prefix` on a fragment file) |
 | `--min-length N`, `--max-gap N` | the fragment length | minimum peak length and largest gap to join, by MACS's names; 0 leaves the default. The same settings as `--bdgpeakcall-min-len` and `--bdgpeakcall-max-gap`, for every input format. The default of both is MACS's: the mean fragment length without its fraction. On BAMPE and BEDPE it is the mean over the treatment's fragments. On a fragment file it is the mean over the rows of the file, whatever their counts and before any selection by barcode, and the run prints it. Through 1.2.6 fragment files defaulted to 200 and 30; `--min-length 200 --max-gap 30` gives that. Single-end defaults: `--extsize` and the tag length |
 
 ## Output
@@ -88,11 +135,12 @@ gzipped. Parsing is strict: a missing or non-numeric field, a negative start,
 | `--macs3-frag-narrowpeak PATH` | narrowPeak output on the FRAG path. |
 | `--macs3-frag-summits PATH` | Summits BED5 on the FRAG path, one row per summit. |
 
-On a fragment file, `-n NAME` or `--outdir DIR` without any output option asks
-for the peak call and writes `DIR/NAME_peaks.narrowPeak` and
+On a fragment file, BAMPE or BEDPE, `-n NAME` or `--outdir DIR` without any
+output option asks for the peak call and writes `DIR/NAME_peaks.narrowPeak` and
 `DIR/NAME_summits.bed`, as MACS3 does (`NA` without `-n`, the working directory
-without `--outdir`). BAMPE and BEDPE calls name their peak files with
-`--out-prefix` or with explicit paths.
+without `--outdir`). `--out-prefix` and explicit paths name other files. Without
+the word `callpeak`, a `NAME` with a directory in it is not a path: its `/`
+becomes `_` in the file name.
 
 With `-B -n NAME --outdir DIR`, DIR holds the default peak files and both
 bedGraphs. The default filename stem without `-n` is `macs_bed` for single-end
@@ -129,18 +177,18 @@ so a call that fails leaves the earlier tracks as they were; if one cannot be
 replaced, the other is put back. A destination that is not a regular file is
 refused. The library applies the same rules to the files its readers opened.
 
-Unsorted BEDPE, FRAG and single-end BED require sorting before a `-B` call.
-The existing announced BAMPE fallback and single-end reader retries still
-apply. RapidMACS rejects `-B` with `--broad`, barcode groups, Signac projection
-or profile options, `--macs-bed-load-sort`, and the separate diagnostic bedGraph
-options. For treatment-only FRAG use `-n` and `--outdir` or explicit MACS3 peak
+Unsorted BEDPE and FRAG require sorting before a `-B` call. Unsorted single-end
+BED and BAM files are sorted in memory, with `-B` too. The existing announced
+BAMPE fallback and single-end reader retries still apply. RapidMACS rejects
+`-B` with barcode groups, Signac projection or profile options,
+`--macs-bed-load-sort`, and the separate diagnostic bedGraph options. For treatment-only FRAG use `-n` and `--outdir` or explicit MACS3 peak
 paths. Its `--out-prefix` selects the historical binned caller.
 
 ## Performance
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--peak-caller-threads N` | 1 | Process chromosomes concurrently. The published scaling is 3.5–8.0× from 1 to 24 threads, bounded by the ~24 large human chromosomes and by input reading. A BGZF fragments file (what bgzip and Cell Ranger write) is inflated and parsed on these threads too; a plain-text or single-stream gzip file is read serially. |
+| `--peak-caller-threads N`, `--threads N` | 1 | Process chromosomes concurrently. The published scaling is 3.5–8.0× from 1 to 24 threads, bounded by the ~24 large human chromosomes and by input reading. A BGZF fragments file (what bgzip and Cell Ranger write) is inflated and parsed on these threads too; a plain-text or single-stream gzip file is read serially. |
 | `--profile-stages PATH` | — | Per-stage timing TSV (wall, user, sys, RSS, rows, bytes). |
 
 Threading is over chromosomes, so more threads than large chromosomes buys
@@ -155,7 +203,7 @@ must be inflated serially, so re-compress it with `bgzip` to use several threads
 |---|---|---|
 | `--macs3-frag-summit-parity` | on; off with `--macs3` | Fragment files without a control: summits as MACS3 3.0.4 and earlier place them, instead of 3.0.5 and later. `--no-macs3-frag-summit-parity` selects the later rule. No effect on other input, where RapidMACS says so: MACS3 3.0.3 and 3.1.0 agree on BAMPE, BEDPE and single-end summits, fragment files with a control always follow 3.1.0, and with `--call-summits` the mode alone decides. Intervals and bedGraphs are unaffected; signal and scores are those of the summit. On by default through 1.1.4 and from 1.3.0, off in 1.2.0 to 1.2.6. |
 | `--frag-pileup-macs3-uint8-counts` | — | Coerce fragment weights through uint8 as MACS3's PETrackII does. Recommended when comparing against `macs3 pileup`. |
-| `--frag-pileup-max-count N` | 0 | Cap the count column like MACS3 `--max-count` for FRAG pileups, background totals, and summit endpoints, including the MACS3 peak pipeline and diagnostic bedGraphs. |
+| `--frag-pileup-max-count N`, `--max-count N` | 0 | Cap the count column like MACS3 `--max-count` for FRAG pileups, background totals, and summit endpoints, including the MACS3 peak pipeline and diagnostic bedGraphs. |
 
 The published paper's fragment-file summits are those of MACS3 3.0.3, which the
 default mode writes.
@@ -165,19 +213,23 @@ default mode writes.
 `-t FILE -f BED` (or `-f BAM`) with `--nomodel --extsize N` calls peaks on
 single-end reads as `macs3 callpeak` does. Add `-c FILE` for a matched
 control. One file per role. Coordinate-sorted files are streamed. An unsorted
-BAM file, or an unsorted BED file without a control, is sorted in memory, and
-the run says so; other unsorted input is refused.
+BAM or BED file, treatment or control, is read a second time and sorted in
+memory, and the run says so; unsorted standard input is refused. The tag size,
+which is the default of `--max-gap`, is the mean length of the first ten tags
+of the file as it is given, in MACS too, so a file in another order can give
+another tag size and other peaks; `-s N` or `--max-gap N` fixes it.
 
 | Flag | Meaning |
 |---|---|
 | `-t FILE`, `-c FILE` | Treatment and control (`-` reads the treatment from stdin) |
-| `-f BED`, `-f BAM` | Single-end format; BED may be gzip- or BGZF-compressed |
+| `-f BED`, `-f BAM` | Single-end format; BED may be gzip- or BGZF-compressed. After `callpeak`, `-f AUTO` (the default there) chooses between the two |
+| `-s N`, `--tsize N` | Tag size, the default of `--max-gap`; without it, the mean length of the first ten tags |
 | `--nomodel`, `--extsize N`, `--shift N` | Required fixed extension, and the 5' shift of the treatment |
 | `-g hs` or `--effective-genome-size N` | Effective genome size |
 | `-q`, `-p`, `--keep-dup N` or `all` | As in MACS3 (`--keep-dup auto` is not implemented) |
 | `--slocal N`, `--llocal N` | Control background windows (default 1000 and 10000); without a control only `--llocal` is used |
-| `--scale-to small` or `large`, `--nolambda`, `--call-summits` | As in MACS3 |
-| `--peak-caller-threads N` | Readers for an uncompressed BED or a BAM, indexed or not, and the scoring threads |
+| `--scale-to small` or `large`, `--nolambda`, `--call-summits`, `--fe-cutoff X` | As in MACS3 |
+| `--peak-caller-threads N`, `--threads N` | Readers for an uncompressed BED or a BAM, indexed or not, and the scoring threads |
 | `--macs-bed-load-sort` | Use the older single-end path, which collects and sorts every tag (diagnostic) |
 
 The Signac profile, fragment projection (`--input-fragments`) and the
