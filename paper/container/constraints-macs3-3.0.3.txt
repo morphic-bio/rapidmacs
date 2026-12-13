@@ -1,0 +1,13 @@
+# MACS3 3.0.3 on the container's Python 3.10. NumPy is the one MACS2 runs on; the other versions are those pip
+# chose when the image was first built (2026-12-11), written here so that a later build installs the same ones.
+numpy==1.26.4
+scipy==1.15.3
+scikit-learn==1.7.2
+hmmlearn==0.3.3
+cykhash==2.0.1
+joblib==1.6.0
+threadpoolctl==3.8.0
+cloudpickle==3.1.3
+# used to compile MACS3 and cykhash
+Cython==3.3.2
+setuptools==84.2.1

@@ -150,3 +150,10 @@ run directory to the table rows it feeds.
 Each recorded run was driven by a harness that refuses to start against the
 wrong MACS3 build, a checksum mismatch on any input, a non-NVMe output
 directory, or a host other than the one the paper reports.
+
+## Container for the benchmark of v1.3.0
+
+`container/` is separate from the protocol described above. It holds the recipe
+of the container image in which RapidMACS v1.3.0 was timed against MACS2
+2.2.9.1, MACS3 3.0.3 and MACS3 3.1.0, with every input of the build fixed by
+digest, checksum or version. See `container/README.md`.
