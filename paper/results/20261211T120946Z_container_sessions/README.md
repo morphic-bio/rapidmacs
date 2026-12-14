@@ -2,7 +2,8 @@
 
 The run records of the benchmark in which RapidMACS v1.3.0 was timed against
 MACS2 2.2.9.1, MACS3 3.0.3 and MACS3 3.1.0. Every program ran in one container
-image; its recipe is in `../../container`.
+image; its recipe is in `../../container`. `../../benchmark/run_benchmark.py`
+runs the commands of these records again in that image.
 
 There were two sessions, on one host, with the same protocol.
 

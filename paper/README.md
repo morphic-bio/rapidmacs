@@ -160,3 +160,9 @@ digest, checksum or version. See `container/README.md`.
 
 The run records of that benchmark are in
 `results/20261211T120946Z_container_sessions/`.
+
+`benchmark/` holds the script that runs the commands of those records again in
+the image and compares the output files with the recorded ones, a small set
+of lines on the fixtures of `tests/fixtures` that needs no download, and a
+script that downloads the smaller inputs of the benchmark. See
+`benchmark/README.md`.

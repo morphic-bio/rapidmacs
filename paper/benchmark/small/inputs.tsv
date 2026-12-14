@@ -1,0 +1,8 @@
+file	fixture	md5
+chipseq_ENCFF686KKV.chr21_20m_30m.bam	tests/fixtures/chipseq_ENCFF686KKV.chr21_20m_30m.bam	2c8e7f86cbceb3924cada987caa7f5b8
+chipseq_ENCFF181CXT.chr21_20m_30m.bam	tests/fixtures/chipseq_ENCFF181CXT.chr21_20m_30m.bam	626d455432f0a0961c19cb1c71fe7617
+cutrun_SRR14255054.chr21_20m_30m.bam	tests/fixtures/cutrun_SRR14255054.chr21_20m_30m.bam	346982f9bfda45de2197deab5ac5c721
+cutrun_SRR14255053.chr21_20m_30m.bam	tests/fixtures/cutrun_SRR14255053.chr21_20m_30m.bam	e90569d8676830b41c93c4e9832b2e32
+pe_fragments_t.chr21_20m_24m.bedpe	tests/fixtures/pe_fragments_t.chr21_20m_24m.bedpe.gz	7e0f2b86e6e5ebdf689b15805646f5a9
+pe_fragments_c.chr21_20m_24m.bedpe	tests/fixtures/pe_fragments_c.chr21_20m_24m.bedpe.gz	c77847484893b872a0a2e864948d8377
+se_ENCFF453EJM.chr21_20m_30m.trimmed.bed	tests/fixtures/se_ENCFF453EJM.chr21_20m_30m.trimmed.bed.gz	f42c2b2d1cbf40d8580819518b8697bd
