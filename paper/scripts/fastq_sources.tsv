@@ -11,8 +11,8 @@ atac	treatment	pbmc_unsorted_3k/atac/pbmc_unsorted_3k_S3_L003_R3_001.fastq.gz	re
 atac	treatment	pbmc_unsorted_3k/atac/pbmc_unsorted_3k_S3_L004_R1_001.fastq.gz	read1	https://s3-us-west-2.amazonaws.com/10x.files/samples/cell-arc/2.0.0/pbmc_unsorted_3k/pbmc_unsorted_3k_fastqs.tar	574800a3b5b353a89a3d102734cb7870
 atac	treatment	pbmc_unsorted_3k/atac/pbmc_unsorted_3k_S3_L004_R2_001.fastq.gz	barcode	https://s3-us-west-2.amazonaws.com/10x.files/samples/cell-arc/2.0.0/pbmc_unsorted_3k/pbmc_unsorted_3k_fastqs.tar	1240e491374787a14c00692026d91d44
 atac	treatment	pbmc_unsorted_3k/atac/pbmc_unsorted_3k_S3_L004_R3_001.fastq.gz	read2	https://s3-us-west-2.amazonaws.com/10x.files/samples/cell-arc/2.0.0/pbmc_unsorted_3k/pbmc_unsorted_3k_fastqs.tar	967c7061a28c454bc44e92c0937f3b06
-cutrun	treatment	SRR14255054_1.fastq.gz	read1	https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR142/054/SRR14255054/SRR14255054_1.fastq.gz	c3a10f1dbadba9e21bd2d6006d968bb2
-cutrun	treatment	SRR14255054_2.fastq.gz	read2	https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR142/054/SRR14255054/SRR14255054_2.fastq.gz	110e63a1298591f5cad84b942bcebb0a
+cutrun	treatment	SRR14255054_1.fastq.gz	read1	http://ftp.sra.ebi.ac.uk/vol1/fastq/SRR142/054/SRR14255054/SRR14255054_1.fastq.gz	c3a10f1dbadba9e21bd2d6006d968bb2
+cutrun	treatment	SRR14255054_2.fastq.gz	read2	http://ftp.sra.ebi.ac.uk/vol1/fastq/SRR142/054/SRR14255054/SRR14255054_2.fastq.gz	110e63a1298591f5cad84b942bcebb0a
 chipseq	treatment	ENCFF058OSL	read1	https://www.encodeproject.org/files/ENCFF058OSL/@@download/ENCFF058OSL.fastq.gz	d215190816a71c629f2e9bffd482292f
 chipseq	treatment	ENCFF712FTQ	read2	https://www.encodeproject.org/files/ENCFF712FTQ/@@download/ENCFF712FTQ.fastq.gz	fba51e5637bac52ca93a7d2bc1a8cfd8
 encode_atac_ENCSR095QNB	treatment	ENCFF196VAZ	read1	https://www.encodeproject.org/files/ENCFF196VAZ/@@download/ENCFF196VAZ.fastq.gz	3909b5296a4f1aa5090274961463c3c0
