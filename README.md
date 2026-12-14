@@ -346,10 +346,6 @@ the Haswell kernels and another with the Sandybridge and Prescott kernels. With
 the option all 18 are MACS2's files. RapidMACS is compiled without floating-point contraction
 (`-ffp-contract=off`), so that every build writes the same file
 ([release notes](docs/RELEASE_NOTES_v1.3.0.md)).
-In v1.2.0, where the default
-mode was the option `--macs2`, it was checked against MACS2 2.2.9.1 on 504 calls
-of BAMPE, BEDPE, BED and BAM input, with and without a control: peaks and
-summits were identical in all.
 
 **Known errors.** The files of a MACS version include its known errors, and a
 mode that writes those files writes the errors too. MACS2 and MACS3 through
