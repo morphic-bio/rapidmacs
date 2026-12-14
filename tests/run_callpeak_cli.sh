@@ -36,7 +36,7 @@ grep -q -- '--shift SHIFT' "${WORK}/help.txt" || fail "callpeak -h lacks '--shif
 [[ ! -s "${WORK}/help.err" ]] || fail "callpeak -h writes to standard error"
 "${CLI}" -h 2>&1 | grep -q 'rapidmacs callpeak' || fail "-h does not mention callpeak"
 rc=0; "${CLI}" bdgcmp -m FE > "${WORK}/sub.log" 2>&1 || rc=$?
-[[ "${rc}" == 2 && "$(wc -l < "${WORK}/sub.log")" == 1 ]] && grep -q 'bdgcmp is not implemented' "${WORK}/sub.log" ||
+[[ "${rc}" == 2 && "$(wc -l < "${WORK}/sub.log")" -eq 1 ]] && grep -q 'bdgcmp is not implemented' "${WORK}/sub.log" ||
   fail "another MACS subcommand is not refused in one line"
 rc=0; "${CLI}" callpeak -g hs > "${WORK}/not.log" 2>&1 || rc=$?
 [[ "${rc}" == 2 ]] && grep -q 'requires a treatment file' "${WORK}/not.log" || fail "callpeak without -t"
@@ -175,7 +175,7 @@ awk -F'\t' 'BEGIN{OFS="\t"} $7 >= 4 {$4 = "NA_peak_" (++n); print}' "${WORK}/fe_
 all="$(wc -l < "${WORK}/fe_all/NA_peaks.narrowPeak")"; kept="$(wc -l < "${WORK}/fe_want")"
 [[ "${kept}" -gt 0 && "${kept}" -lt "${all}" ]] || fail "--fe-cutoff 4 keeps ${kept} of ${all} rows, so it tests nothing"
 same "${WORK}/fe_cut/NA_peaks.narrowPeak" "${WORK}/fe_want" "--fe-cutoff 4"
-[[ "$(wc -l < "${WORK}/fe_cut/NA_summits.bed")" == "${kept}" ]] || fail "--fe-cutoff 4: summits"
+[[ "$(wc -l < "${WORK}/fe_cut/NA_summits.bed")" -eq "${kept}" ]] || fail "--fe-cutoff 4: summits"
 sep=(-g hs --nomodel --extsize 200 -p 0.01)
 "${CLI}" callpeak -t "${SE_T}" -f BED "${sep[@]}" --outdir "${WORK}/fe_se_all" > "${WORK}/fe_se_all.log" 2>&1 || fail "single-end -p 0.01"
 "${CLI}" callpeak -t "${SE_T}" -f BED "${sep[@]}" --outdir "${WORK}/fe_se" --fe-cutoff 4 > "${WORK}/fe_se.log" 2>&1 || fail "--fe-cutoff on single-end input"
@@ -193,7 +193,7 @@ refuse() {  # words-of-the-message options...
   local rc=0
   (cd "${WORK}/refuse" && "${CLI}" "$@" > log 2>&1) || rc=$?
   [[ "${rc}" == 2 ]] || fail "'${*: -2}' exits ${rc}, not 2"
-  [[ "$(wc -l < "${WORK}/refuse/log")" == 1 ]] || fail "'${*: -2}' is not refused in one line: $(head -3 "${WORK}/refuse/log")"
+  [[ "$(wc -l < "${WORK}/refuse/log")" -eq 1 ]] || fail "'${*: -2}' is not refused in one line: $(head -3 "${WORK}/refuse/log")"
   grep -q -- "${said}" "${WORK}/refuse/log" || fail "'${*: -2}' does not say '${said}': $(cat "${WORK}/refuse/log")"
   [[ "$(files_of "${WORK}/refuse")" == "log " ]] || fail "'${*: -2}' wrote files: $(files_of "${WORK}/refuse")"
 }

@@ -108,7 +108,7 @@ for t in 1 8; do
   cmp sym.np "${GOLDEN}/symmetric_summits_fixed/x_peaks.narrowPeak" && cmp sym.sm "${GOLDEN}/symmetric_summits_fixed/x_summits.bed" ||
     fail "symmetric summits: --macs3 differs from the patched MACS3 at ${t} threads"
   "${CLI}" ${sym[@]+"${sym[@]}"} -n x --macs3-frag-narrowpeak sym2.np --macs3-frag-summits sym2.sm --peak-caller-threads "${t}" >log 2>&1 || fail "symmetric summits, default: exit $?"
-  [[ "$(wc -l < sym.np)" == 40 && "$(wc -l < sym2.np)" == 80 ]] || fail "symmetric summits: $(wc -l < sym.np) rows with --macs3 and $(wc -l < sym2.np) by default, not 40 and 80"
+  [[ "$(wc -l < sym.np)" -eq 40 && "$(wc -l < sym2.np)" -eq 80 ]] || fail "symmetric summits: $(wc -l < sym.np) rows with --macs3 and $(wc -l < sym2.np) by default, not 40 and 80"
 done
 echo "PASS: summits with a smoothed slope of exactly 0: --macs3 equals the patched MACS3 (40 rows), the default keeps all 80"
 # The place of each of the 80 summits. The default mode computes the slope
@@ -145,7 +145,7 @@ for t in 1 8; do
   cmp symb.np "${ref}/x_peaks.narrowPeak" && cmp symb.sm "${ref}/x_summits.bed" ||
     fail "symmetric summits, legacy: differs from MACS3 3.1.0 with the Haswell kernels at ${t} threads"
 done
-[[ "$(wc -l < symb.np)" == 55 ]] || fail "symmetric summits, legacy: $(wc -l < symb.np) rows, not 55"
+[[ "$(wc -l < symb.np)" -eq 55 ]] || fail "symmetric summits, legacy: $(wc -l < symb.np) rows, not 55"
 echo "PASS: summits with a smoothed slope of exactly 0: --macs3-legacy-summits writes the file of MACS3 3.1.0 with the Haswell kernels (55 rows)"
 # The option carries MACS3's weights for smoothing windows up to 1001 bp. A
 # wider window is refused, not computed some other way; --macs3 takes it.
@@ -173,7 +173,7 @@ for t in 1 8; do
   cmp symc.np "${ref}/x_peaks.narrowPeak" && cmp symc.sm "${ref}/x_summits.bed" ||
     fail "symmetric summits, MACS2 legacy: differs from MACS2 2.2.9.1 with the Haswell kernels at ${t} threads"
 done
-[[ "$(wc -l < symc.np)" == 80 ]] || fail "symmetric summits, MACS2 legacy: $(wc -l < symc.np) rows, not 80"
+[[ "$(wc -l < symc.np)" -eq 80 ]] || fail "symmetric summits, MACS2 legacy: $(wc -l < symc.np) rows, not 80"
 ! cmp -s symc.sm symd.sm || fail "symmetric summits: --macs2-legacy-summits writes the default mode's file, so the test tests nothing"
 echo "PASS: summits with a smoothed slope of exactly 0: --macs2-legacy-summits writes the file of MACS2 2.2.9.1 with the Haswell kernels (80 rows)"
 if "${CLI}" ${sym[@]+"${sym[@]}"} --min-length 1500 --macs2-legacy-summits -n x --macs3-frag-narrowpeak wide.np --macs3-frag-summits wide.sm >log 2>&1; then
