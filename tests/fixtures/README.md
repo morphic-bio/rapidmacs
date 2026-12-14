@@ -62,7 +62,7 @@ index=$DATA_DIR/pbmc_unsorted_3k_100k/chromap_index/genome.index
 mkdir -p "$data"
 for run in SRR14255053 SRR14255054; do
   for mate in 1 2; do
-    curl -L "https://ftp.sra.ebi.ac.uk/vol1/fastq/${run:0:6}/${run: -3}/${run}/${run}_${mate}.fastq.gz" \
+    curl -L "http://ftp.sra.ebi.ac.uk/vol1/fastq/${run:0:6}/${run: -3}/${run}/${run}_${mate}.fastq.gz" \
       -o "$data/${run}_${mate}.fastq.gz"
   done
   chromap -x "$index" -r "$ref" \
