@@ -163,6 +163,7 @@ The run records of that benchmark are in
 
 `benchmark/` holds the script that runs the commands of those records again in
 the image and compares the output files with the recorded ones, a small set
-of lines on the fixtures of `tests/fixtures` that needs no download, and a
-script that downloads the smaller inputs of the benchmark. See
-`benchmark/README.md`.
+of lines on the fixtures of `tests/fixtures` that needs no download, a
+script that downloads the smaller inputs of the benchmark, and a script that
+makes the inputs that are our own alignments from the public reads, in a
+container. See `benchmark/README.md`.

@@ -17,6 +17,7 @@ those sums, and gives the time and the memory beside the recorded ones.
 | `inside.sh`, `memstat_sampler.py` | run inside the container around each command: the memory records |
 | `small/` | the small set: 56 lines on the fixtures of `tests/fixtures` |
 | `fetch_inputs.sh` | downloads the smaller inputs of the benchmark and makes the files derived from them |
+| `make_alignments.sh`, `alignments/` | makes the inputs that are our own alignments from the public reads, in a container |
 
 ## Requirements
 
@@ -57,7 +58,8 @@ runner work and which programs write the same files.
 ## The inputs of the benchmark
 
 `inputs.tsv` in the records lists the 43 input files by name, with their size
-and the configurations that read them. `fetch_inputs.sh` gets the smaller ones:
+and the configurations that read them. `fetch_inputs.sh` gets the smaller ones
+of those that an archive holds:
 
 ```bash
 paper/benchmark/fetch_inputs.sh /data/rapidmacs-inputs            # the sets se, chip, atac and pbmc
@@ -70,29 +72,92 @@ paper/benchmark/fetch_inputs.sh /data/rapidmacs-inputs se         # one set
 | `chip` | `ENCFF686KKV.bam`, `ENCFF181CXT.bam` (1.4 and 4.8 GB, ENCODE) | their indexes; `chip.t.bedpe`, `chip.c.bedpe` and the two files compressed with bgzip | `pe/chip_small`, `bedpe/chip`, `bedpe/chip_t`, `bedpe/chip_bgz` |
 | `atac` | `ENCFF646NWY.bam` (2.8 GB, ENCODE) | its index; `atac.t.bedpe`, `ENCFF646NWY.tags.bed` | `pe/atac_small`, `bedpe/atac`, `cs/encode_atac`, `cs/encode_atac_bdg` |
 | `pbmc` | `pbmc_unsorted_3k_atac_fragments.tsv.gz` (0.5 GB, 10x Genomics) | `pbmc_chr1-3.ends.bed` | `pe/frag_small`, `cs/archr_pbmc` |
-| `cutrun-reads` | the reads of GEO series GSE172236: runs SRR14255054 (CTCF) and SRR14255053 (IgG), 3.8 GB, from ENA | nothing | none until the reads are aligned |
-| `cutrun` | nothing | the indexes of `SRR14255054.bam` and `SRR14255053.bam`; `cutrun.t.bedpe`, `cutrun.c.bedpe` | `pe/cutrun_small`, `bedpe/cutrun` |
 
 Every downloaded file is checked against its size and MD5 sum. A download that
 the server breaks off is continued, and so is an unfinished one when the
-script is run again; ENA's server was slow and broke off many times when we
-ran it. Every derived file is checked against the MD5 sum of the file that the paper's runs read; the
-commands that derive them are in the script. It needs `curl`, `md5sum`,
-`samtools`, `bedtools`, `bgzip`, `awk` and GNU `sort` on the host; the files of
-the paper's runs were made with samtools 1.13 and bedtools 2.30.0.
-
-The CUT&RUN inputs are our alignments of the reads of GSE172236, and no
-archive holds them. `cutrun-reads` downloads the reads. They are then aligned
-to GRCh38 with the Chromap command of `tests/fixtures/README.md` and sorted
-with samtools, the results are named `SRR14255054.bam` and `SRR14255053.bam`,
-and `cutrun` makes the rest. The sums of `cutrun.t.bedpe` and `cutrun.c.bedpe`
-are those of our alignments: a file made from another alignment is reported as
-different, and so are the output files of its lines.
+script is run again. A download that has its full size and another MD5 sum is
+searched for error messages of the server, and those places are downloaded
+again. Every derived file is checked against the MD5 sum of the file that the
+paper's runs read; the commands that derive them are in the script. It needs
+`curl`, the GNU core utilities and `grep`, `samtools`, `bedtools`, `bgzip` and
+`awk` on the host; the files of the paper's runs were made with samtools 1.13
+and bedtools 2.30.0.
 
 Of these files, the paired-end BAM files had a `.bai` index beside them in the
 paper's runs and the single-end BAM file had none; the script leaves them so. The runner passes
 an index (`.bai`, `.csi` or `.tbi`) into the container with its file when it is
 there.
+
+### Our own alignments
+
+Seven BAM files of the benchmark are our alignments of public reads, and no
+archive holds them. Two BEDPE files were made from two of them.
+`make_alignments.sh` makes the nine files from the reads:
+
+```bash
+paper/benchmark/make_alignments.sh /data/rapidmacs-inputs            # the sets cutrun and atac-chromap
+paper/benchmark/make_alignments.sh /data/rapidmacs-inputs tc71       # one set
+```
+
+| Set | Reads | Makes | Configurations |
+|---|---|---|---|
+| `cutrun` | GEO series GSE172236: runs SRR14255054 (CTCF) and SRR14255053 (IgG), 3.8 GB, from ENA | `SRR14255054.bam`, `SRR14255053.bam`, `cutrun.t.bedpe`, `cutrun.c.bedpe` | `pe/cutrun_small`, `bedpe/cutrun` |
+| `atac-chromap` | ENCODE experiment ENCSR095QNB: `ENCFF196VAZ`, `ENCFF195FRB`, 4.2 GB, from ENCODE | `ENCSR095QNB.chromap.sorted.bam` | `pe/atac_small_chromap` |
+| `tc71` | GEO series GSE144685: runs SRR11006202 and SRR11006203 (EWS/FLI), SRR11006208 and SRR11006209 (control), 56 GB, from ENA | `SRR11006202.bam`, `SRR11006203.bam`, `SRR11006208.bam`, `SRR11006209.bam` | `pe/cutrun_tc71_ewsfli` |
+
+The host needs Docker only. The script builds an image from the recipe in
+`alignments/` when it is not there (Chromap Suite 1.2.1 from its release
+package and the samtools 1.13 of Ubuntu 22.04, for x86-64) and runs itself in
+that image with the directory mounted.
+
+| Option | What it does |
+|---|---|
+| `--reference FASTA` | aligns to this reference and not to the one that the script makes |
+| `--index FILE` | the Chromap index of that reference; without it the index is made in `reference/` of the directory |
+| `--threads N` | threads of Chromap (default: all processors) |
+| `--keep-reads` | keeps the reads of a run when its alignment has passed its check |
+| `--image NAME` | another image |
+
+Without `--reference` the script makes a reference in `reference/` of the
+directory, 15 GB with its Chromap index: the primary assembly of GRCh38 from
+Ensembl, release 98, with the sequence names `chr1` to `chr22`, `chrX`, `chrY`
+and `chrM`; the other sequences keep their names. Aligned to it, the reads
+give the alignment records of our files. The release matters: 2.8 Mb of the Y
+chromosome that are N in release 98 are sequence in release 110, and the
+alignment of ENCSR095QNB to release 110 did not have the records of our file.
+
+For each run the script downloads the reads, aligns them with the command that
+made our file, and compares the result with our file by its alignment records:
+the MD5 sum of the output of `samtools view`. The header is left out, because
+it holds the command line with its paths. The two BEDPE files are compared by
+the MD5 sums of the files. A file that is in the directory and passes is not
+made again, and the reads of a run are removed when its alignment has passed.
+With another reference the files are made all the same; the script says which
+of them are not those of the paper's runs and ends with status 3, and the
+runner reports the lines that read them as different from the record. The log
+of each run of Chromap stays in `logs/` of the directory, with its time and
+memory.
+
+We ran the script on a second machine (32 threads, 125 GB of memory), in the
+image built from this recipe. The alignments of `cutrun` and `atac-chromap`
+had the alignment records of our files with every number of threads that we
+tried, from 8 to 32, and the lines of `pe/cutrun_small`, `bedpe/cutrun` and
+`pe/atac_small_chromap` then wrote the files of the record.
+`ENCSR095QNB.chromap.sorted.bam` and `SRR11006202.bam` were our files byte for
+byte. Chromap took 2 to 5 minutes and 27 GB of memory for the index, 5 to 9
+minutes and up to 47 GB for SRR14255054, whose mappings it holds in memory,
+3 to 7 minutes and 25 GB for ENCSR095QNB, and 29 minutes and 28 GB for
+SRR11006202. When the system stops Chromap for want of memory, the script ends
+with `Chromap failed`, and the `.time` file of the run in `logs/` says
+`Command terminated by signal 9`.
+
+ENA's server gave us 0.3 to 0.5 MB/s on a connection and broke off many times.
+In 59 GB of reads, 27 times a downloaded file held an error message of the
+server, about 200 bytes, in place of data. Such a file has its full size and
+another MD5 sum; the script finds the messages and downloads those places
+again.
+
+### The other inputs
 
 The other inputs are larger, up to 102 GB. A file named by an ENCODE accession
 is ENCODE's file of that name. A line whose inputs are not in the directory is
