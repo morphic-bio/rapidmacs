@@ -27,7 +27,7 @@ Input checksum verification is *not* relaxed. A harness still refuses to start
 against the wrong MACS3 build or an input whose SHA-256 does not match, because
 those would silently invalidate the comparison.
 
-## What produced what
+## Scripts and their outputs
 
 `results/README.md` maps each recorded run to the table rows it feeds and
 records which MACS3 build produced it. In outline:
