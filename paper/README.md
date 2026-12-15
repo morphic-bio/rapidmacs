@@ -27,7 +27,7 @@ Input checksum verification is *not* relaxed. A harness still refuses to start
 against the wrong MACS3 build or an input whose SHA-256 does not match, because
 those would silently invalidate the comparison.
 
-## What produced what
+## Scripts and their outputs
 
 `results/README.md` maps each recorded run to the table rows it feeds and
 records which MACS3 build produced it. In outline:
@@ -140,7 +140,7 @@ This mode still performs the configured warm-ups and repetitions and applies
 the same assay-specific parity checks. Reused ATAC references must include the
 `summits_bed3_md5` column.
 
-## What was actually measured
+## Recorded measurements
 
 `results/` holds every recorded measurement behind the paper: medians, all
 three repetitions, per-run output checksums, stage profiles, host metadata, and
@@ -150,3 +150,20 @@ run directory to the table rows it feeds.
 Each recorded run was driven by a harness that refuses to start against the
 wrong MACS3 build, a checksum mismatch on any input, a non-NVMe output
 directory, or a host other than the one the paper reports.
+
+## Container for the benchmark of v1.3.0
+
+`container/` is separate from the protocol described above. It holds the recipe
+of the container image in which RapidMACS v1.3.0 was timed against MACS2
+2.2.9.1, MACS3 3.0.3 and MACS3 3.1.0, with every input of the build fixed by
+digest, checksum or version. See `container/README.md`.
+
+The run records of that benchmark are in
+`results/20261211T120946Z_container_sessions/`.
+
+`benchmark/` holds the script that runs the commands of those records again in
+the image and compares the output files with the recorded ones, a small set
+of lines on the fixtures of `tests/fixtures` that needs no download, a
+script that downloads the smaller inputs of the benchmark, and a script that
+makes the inputs that are our own alignments from the public reads, in a
+container. See `benchmark/README.md`.
