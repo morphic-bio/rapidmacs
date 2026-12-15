@@ -1,0 +1,22 @@
+name: Assign new issues
+
+# A new or reopened issue is assigned to the maintainer, so that GitHub
+# notifies him of it and of every later comment, whether or not he is
+# watching the repository.
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  issues: write
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign the issue to the maintainer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-assignee lhhunghimself
