@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (2026-12-08)
+## 1.3.0 (2026-12-15)
 
 **The default changes.** By default the output is again that of MACS2 2.2.9.1 and
 MACS3 3.0.3, as in 1.1.x and earlier; `--macs3` gives that of MACS3 3.1.0, the default
