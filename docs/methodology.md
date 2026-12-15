@@ -362,7 +362,7 @@ Peak intervals are the same in both sets. On three human chromosomes (11.9
 million fragments) 77% of the rows of the ArchR command and 78% of those of the
 pycisTopic command are the same in 3.0.3 and 3.1.0.
 
-**Why a program can differ from itself.** MACS decides where a maximum is from
+**The reason a program can differ from itself.** MACS decides where a maximum is from
 the sign of a smoothed derivative:
 
 1. It takes the smoothing coefficients from a singular value decomposition
@@ -394,7 +394,7 @@ can come out as a small number of either sign, and the summit is then kept. Of
 80 symmetric summits in 40 peaks, MACS2 2.2.9.1, 3.0.3 and 3.0.4 report 80, and
 3.0.5, 3.1.0 and `main` report 55, 52 or 40, depending on the processor.
 
-**What RapidMACS does with `--macs3`.** It computes the slope with the integer
+**RapidMACS with `--macs3`.** It computes the slope with the integer
 weights k (the coefficients are k / sum(k²)), so that the sum over a pileup is
 exact and a slope of 0 is 0 on every machine. Nothing else differs from 3.1.0:
 the signs `+ 0 -` are marked twice and both marks are dropped, so every such
@@ -417,7 +417,7 @@ and pycisTopic commands on 100,000 read pairs the files are the same (12,900 and
 machine of these tests, 7 of the 550,639 peaks of the ArchR command and 18 of
 the 331,192 of the pycisTopic command differ.
 
-**What the default mode does.** It computes the slope exactly too and applies
+**The default mode.** It computes the slope exactly too and applies
 MACS2's rules, under which the first of the two marks at a slope of 0 is the
 summit. MACS's own value there is a rounding error: the error of its
 coefficients times the pileup, plus that of the sum. Where it rounds to 0 at the
@@ -455,7 +455,7 @@ writes. With `--min-length 50` (width 51 bp, 535,496 rows) the five files are
 690 to 3,751 rows apart; the default mode is 133 to 3,555 rows from each and
 v1.2.6 with `--macs2` 4,871 to 7,047.
 
-**What `--macs3-legacy-summits` reproduces.** It computes the slope in floating
+**The option `--macs3-legacy-summits`.** It computes the slope in floating
 point as MACS3 does on one library: OpenBLAS 0.3.34.237.2 with its Haswell
 kernels, the library in NumPy 2.5.5's package and the kernels it selects on the
 test machine. MACS takes the coefficients from `numpy.linalg.pinv`, which
@@ -480,7 +480,7 @@ the option still writes the 55. Through v1.2.6 the option used the coefficients
 k / sum(k²) and one running sum, the arithmetic of no MACS installation; on the
 two libraries that arithmetic differs from MACS3 3.1.0 in 48 and 86 peaks.
 
-**What `--macs2-legacy-summits` reproduces.** The same slope under MACS2's
+**The option `--macs2-legacy-summits`.** The same slope under MACS2's
 rules. MACS2 2.2.9.1 and MACS3 3.0.3 compute the smoothed slope by the
 statements of 3.1.0; in the container of bioconda's MACS2 with NumPy 1.26.4 and
 OpenBLAS 0.3.34, `numpy.linalg.pinv` returns the coefficients of the table

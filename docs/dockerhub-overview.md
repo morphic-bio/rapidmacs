@@ -43,7 +43,7 @@ with no arguments, or with `--help`, to list every option.
 
 ## Inputs
 
-| Format | Flag | What it accepts |
+| Format | Flag | Accepted input |
 |---|---|---|
 | Fragments | `-f FRAG` | Five-column barcoded fragments from Cell Ranger ARC or Chromap, or Chromap's seven-column bulk fragments |
 | Paired-end BAM | `-f BAMPE` | Paired-end alignments |

@@ -42,7 +42,7 @@ are accepted after the word too, `--macs3` among them.
 `rapidmacs callpeak -h` prints this list. Every option of `macs2 callpeak`
 2.2.9.1 and `macs3 callpeak` 3.1.0 is in one of three classes:
 
-| Options of MACS | What RapidMACS does |
+| Options of MACS | Behaviour of RapidMACS |
 |---|---|
 | `-t`, `-c`, `-f {AUTO,BAM,BED,BAMPE,BEDPE,FRAG}`, `-g`, `--keep-dup N` or `all`, `--barcodes`, `--outdir`, `-n`, `-B`, `--SPMR`, `--nomodel`, `--shift`, `--extsize`, `-q`, `-p`, `--scale-to`, `--to-large`, `--nolambda`, `--slocal`, `--llocal`, `--max-gap`, `--min-length`, `--call-summits`, `--fe-cutoff`, `--threads`; `-s` on single-end input; `--max-count` on fragment files | Supported, with MACS's meaning. `--threads N` is `--peak-caller-threads N`; the output does not depend on it |
 | `--verbose`, `--tempdir`, `--buffer-size`, `--process-backend`; `--seed`; `--bw`, `--d-min`, `-m`/`--mfold`, `--fix-bimodal` on paired-end input or with `--nomodel`; `-s` on paired-end input; `--max-count` on input other than fragment files | Accepted, no effect: they do not change what MACS writes on such a call either. The run names each one that could be mistaken for a setting (`--seed`, the options of the model, `-s`, `--max-count`) |

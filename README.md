@@ -270,7 +270,7 @@ reports its mode and its effective genome size on stderr.
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 | The values of `-B --SPMR` tracks | MACS2 2.2.9.1; on fragment files MACS3's | MACS3 v3.0.3 and v3.1.0, which write the same values |
 
-**What the mode changes.** Four things: the subpeaks of `--call-summits`, the
+**Changes made by the mode.** Four things: the subpeaks of `--call-summits`, the
 sizes behind the names of `-g`, where the summit of a peak is placed on a
 fragment file without a control, and the last digit of the values in `--SPMR`
 tracks. Without `--call-summits` and with the genome size given as a number,
@@ -355,7 +355,7 @@ which MACS3 corrected in v3.0.5 ([methodology](docs/methodology.md), section
 The apparent errors of MACS3 in the list below are not reproduced in either
 mode.
 
-**Where no option gives MACS's file.**
+**Cases in which no option gives MACS's file.**
 
 - Fragment files with more than about 8.4 million fragments within 10 kb of one
   position. MACS3 v3.0.3 and v3.1.0 lose the local background for the rest of
@@ -798,7 +798,7 @@ RapidMACS is an independent implementation of narrow peak calling as
 `macs3 callpeak` performs it. It contains no MACS3 code, in original or
 translated form.
 
-**How it was developed.** We designed RapidMACS from MACS3's published
+**Development.** We designed RapidMACS from MACS3's published
 descriptions of the algorithm and checked every stage by comparing peak and
 summit files byte for byte with MACS3 v3.0.3. We chose that route for
 engineering reasons: a design planned on its own terms is not shaped by the
@@ -806,7 +806,7 @@ structure of the existing code, and we can maintain it because we planned it.
 It was not a legal precaution. MACS3 is released under the BSD 3-Clause
 license, which permits reading, using and modifying its source.
 
-**Where we consulted MACS3's source.** Byte-identical output depends on
+**Consultation of MACS3's source.** Byte-identical output depends on
 details that the published descriptions and the output files do not settle.
 For those we read, and in places instrumented, MACS3 v3.0.3. They include how
 it breaks ties between summit positions and the 32-bit arithmetic of its score

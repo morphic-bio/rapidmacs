@@ -56,7 +56,7 @@ macs3 callpeak -t pbmc_unsorted_3k_atac_fragments.tsv.gz -f FRAG \
 On the paper's host that takes MACS3 v3.0.3 747.55 s. RapidMACS at 8 threads
 takes roughly 20 s.
 
-### Why `--preset shiftTAG`
+### Reason for `--preset shiftTAG`
 
 It sets the score cutoff MACS3 uses for `-p 0.01`. Here `-p 1e-5` follows it
 and wins, because presets are applied first and explicit flags override them.
