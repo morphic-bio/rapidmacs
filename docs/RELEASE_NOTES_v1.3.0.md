@@ -352,7 +352,10 @@ without an output option asks for the peak call and writes
 
 ## Published figures
 
-The benchmark figures in the README and in the manuscript were measured with
-v1.2.6. Its default is v1.3.0's `--macs3`, and its `--macs2` is v1.3.0's
-default. The checksums in the README's test section are those of v1.3.0's
-default; the section also gives those of `--macs3`.
+The figures of the revised manuscript were measured with this release, with
+every program run in one container. The recipe of the image, the record of
+every run and a script that repeats the runs are in `paper/` (see
+`paper/README.md`). The figures in the README are older: its paired-end tables
+were measured with v1.0.1 and its BEDPE table with v1.2.0. The checksums in the
+README's test section are those of v1.3.0's default; the section also gives
+those of `--macs3`.
