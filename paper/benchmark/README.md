@@ -11,7 +11,7 @@ each with the command that was timed and the MD5 sums of the files that it
 wrote. The runner runs the command of a line again, compares the files with
 those sums, and gives the time and the memory beside the recorded ones.
 
-| File | What it is |
+| File | Contents |
 |---|---|
 | `run_benchmark.py` | the runner |
 | `inside.sh`, `memstat_sampler.py` | run inside the container around each command: the memory records |
@@ -110,7 +110,7 @@ The host needs Docker only. The script builds an image from the recipe in
 package and the samtools 1.13 of Ubuntu 22.04, for x86-64) and runs itself in
 that image with the directory mounted.
 
-| Option | What it does |
+| Option | Effect |
 |---|---|
 | `--reference FASTA` | aligns to this reference and not to the one that the script makes |
 | `--index FILE` | the Chromap index of that reference; without it the index is made in `reference/` of the directory |
@@ -188,7 +188,7 @@ A session of every line needs the 43 input files. By the recorded medians, one
 run of each of the 228 lines adds up to 6.8 hours on our host, and the default
 of three runs, with the runs that are not counted, to 26 hours.
 
-## What a run is
+## Definition of a run
 
 Every run has a container of its own:
 
@@ -217,9 +217,9 @@ container's control group every 20 ms. For each run:
 | `narrowPeak_md5`, `summits_md5`, `treat_pileup_md5`, `control_lambda_md5`, `narrowPeak_rows`, `summits_rows` | of the output files |
 | `same_as_record` | `yes` if every sum is that of the records |
 
-## What a session writes
+## Files written by a session
 
-| In the output directory | What it is |
+| In the output directory | Contents |
 |---|---|
 | `runs.tsv` | one row for each run, written as the runs finish |
 | `summary.tsv` | one row for each line: the median and the range of the wall time, the median working memory, the recorded medians, the sums, and the three columns below |
@@ -241,7 +241,7 @@ on another processor a line of the kind `cs` can differ from the records.
 `same_files_as` does not depend on the records: it compares the programs of
 one session with each other.
 
-## How this differs from the paper's sessions
+## Differences from the paper's sessions
 
 The commands, the image, the container settings and the memory records are
 those of the paper's sessions. These are not:

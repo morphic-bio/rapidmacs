@@ -19,7 +19,7 @@ first session are kept as they were measured and are marked `superseded`.
 
 ## Files
 
-| File | What it is |
+| File | Contents |
 |---|---|
 | `runs.tsv` | one row for each run: 1,761 runs |
 | `medians.tsv` | one row for each line: 343 lines, with the median and range of their runs, as the harness's summary wrote them |

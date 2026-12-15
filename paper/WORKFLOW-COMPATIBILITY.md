@@ -188,7 +188,7 @@ MACS3 3.0.3 had 668,214 of 668,263 and 401,663 of 401,699 rows equal on that
 input, for the same reason. By default 1.2.0 equals MACS3 1479c3c with the patch in
 all 598,787 and 352,796 rows.
 
-### Which MACS these tools run
+### MACS versions that these tools run
 
 Checked on 2026-11-30 in the sources of each tool.
 

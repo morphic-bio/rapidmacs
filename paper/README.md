@@ -140,7 +140,7 @@ This mode still performs the configured warm-ups and repetitions and applies
 the same assay-specific parity checks. Reused ATAC references must include the
 `summits_bed3_md5` column.
 
-## What was actually measured
+## Recorded measurements
 
 `results/` holds every recorded measurement behind the paper: medians, all
 three repetitions, per-run output checksums, stage profiles, host metadata, and

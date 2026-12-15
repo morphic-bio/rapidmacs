@@ -8,9 +8,9 @@ Python and the same linear-algebra library.
 This directory holds the recipe of the image only: no inputs, benchmark scripts
 or run records.
 
-## What the image contains
+## Contents of the image
 
-| Program | In the image | How it is installed |
+| Program | In the image | Installation |
 |---|---|---|
 | MACS2 2.2.9.1 | `macs2` | bioconda's container `quay.io/biocontainers/macs2:2.2.9.1--py310h6813faf_6` (Debian 12, Python 3.10.22, OpenBLAS 0.3.34), with NumPy 1.26.4 in place of NumPy 2.2.6 |
 | RapidMACS v1.3.0 | `rapidmacs` | compiled in the image with its compiler (conda-forge GCC 16.2), against htslib 1.23 with the image's zlib and libdeflate 1.25 |
@@ -57,7 +57,7 @@ of the binary that was timed:
 `build.sh` prints this line when it ends. To compile another version of the
 source, pass its checksum, or none, with `--build-arg RAPIDMACS_SHA256=`.
 
-## How the timed image was built
+## Build of the timed image
 
 The image that was timed was built in two steps. The first, on 11 December
 2026, built MACS2, RapidMACS at an earlier commit and both versions of MACS3
@@ -73,7 +73,7 @@ modules of MACS2, NumPy and both versions of MACS3, by SHA-256.
 
 ## Files
 
-| File | What it is |
+| File | Contents |
 |---|---|
 | `Dockerfile` | the recipe |
 | `build.sh` | builds the two images from a clone of this repository |
