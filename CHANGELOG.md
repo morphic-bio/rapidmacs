@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.1 (2026-12-18)
+
+One new option. Without it every call writes what 1.3.0 wrote. See the
+[v1.3.1 release notes](docs/RELEASE_NOTES_v1.3.1.md).
+
+- `--exact-rounding` (with `--call-summits`, in either mode): the smoothed slope is an
+  exact sum on every smoothing window and every pileup. 1.3.0 says that the default mode
+  and `--macs3` compute the slope exactly. They add the products of the integer weights
+  and the pileup in one running sum in double precision. That sum is exact on a pileup of
+  whole numbers, and on a scaled pileup (a treatment scaled down to a smaller control)
+  with an ordinary window. It is not exact with a smoothing window of thousands of bases
+  over a scaled pileup, or with values that are very far apart. There a slope of exactly
+  0 comes out as a rounding error of either sign: under MACS2's rules the summit can move
+  by one base, and under those of MACS3 3.1.0 a summit that the rule drops can be kept.
+  With the option the running sum is used only where it is exact, and elsewhere a sum
+  that keeps what each addition rounds away and is rounded once at the end. Wherever the
+  running sum is exact the output is the same with and without the option. The option is
+  refused with `--macs2-legacy-summits` and `--macs3-legacy-summits`, which compute the
+  slope in floating point.
+- The README, `docs/cli.md`, `docs/methodology.md` and the help text state this limit
+  where they said that the slope is computed exactly.
+- `rapidmacs --version` prints `rapidmacs 1.3.1`.
+
 ## 1.3.0 (2026-12-15)
 
 **The default changes.** By default the output is again that of MACS2 2.2.9.1 and

@@ -38,8 +38,8 @@ does not. The
 reported to the MACS3 project as
 [issue 834](https://github.com/macs3-project/MACS/issues/834). With
 `--call-summits`, the subpeaks of MACS3 v3.0.5 and later depend on the processor
-where the smoothed slope is exactly 0; `--macs3` computes the slope exactly and
-writes one file on every machine (see the
+where the smoothed slope is exactly 0; `--macs3` computes the slope with integer
+weights and writes one file on every machine (see the
 [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md)). With `--nolambda` and
 `-q`, and for fragment files with fragments near the start of a chromosome, the
 q-values and peaks can also differ. [Byte identity](#byte-identity) lists these
@@ -265,7 +265,7 @@ reports its mode and its effective genome size on stderr.
 | BAMPE, BEDPE, single-end BED or BAM | MACS2 2.2.9.1 and MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file without a control | MACS3 v3.0.3 | MACS3 v3.1.0 |
 | Fragment file with a control | MACS3 v3.1.0 | MACS3 v3.1.0 |
-| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors; the smoothed slope is computed exactly; with `--macs2-legacy-summits`, in floating point as MACS2 computes it on OpenBLAS's Haswell kernels (MACS2's files byte for byte there) | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed exactly; with `--macs3-legacy-summits`, in floating point as v3.1.0 computes it on OpenBLAS's Haswell kernels (v3.1.0's files byte for byte there) |
+| Any of these with `--call-summits` | the subpeaks of the versions above, with their known errors; the smoothed slope is computed with integer weights, and as an exact sum on every input with `--exact-rounding`; with `--macs2-legacy-summits`, in floating point as MACS2 computes it on OpenBLAS's Haswell kernels (MACS2's files byte for byte there) | the subpeaks of MACS3 v3.1.0, with the smoothed slope computed with integer weights, and as an exact sum on every input with `--exact-rounding`; with `--macs3-legacy-summits`, in floating point as v3.1.0 computes it on OpenBLAS's Haswell kernels (v3.1.0's files byte for byte there) |
 | Several BAM files per role | MACS on the merged files; with `--reproducible-multifile`, MACS on the same files in the same order | the same |
 | `-g hs`, `mm`, `ce`, `dm` stand for | MACS2's sizes: 2.7e9, 1.87e9, 9e7, 1.2e8; on fragment files MACS3's | MACS3's sizes: 2,913,022,398, 2,652,783,500, 100,286,401, 142,573,017 |
 | The values of `-B --SPMR` tracks | MACS2 2.2.9.1; on fragment files MACS3's | MACS3 v3.0.3 and v3.1.0, which write the same values |
@@ -312,8 +312,13 @@ its peak and summit files are those of the default mode.
 **`--call-summits`.** MACS places subpeaks by the sign of a smoothed slope, and
 its smoothing coefficients carry rounding errors that depend on the linear
 algebra library and the processor, so the same MACS can write different files
-on different machines. RapidMACS computes the slope exactly, in both modes, and
-writes the same file on all of them. Identity with a released MACS under this
+on different machines. RapidMACS computes the slope with integer weights, in
+both modes, and writes the same file on all of them. Its sum is exact on a
+pileup of whole numbers, and on a scaled pileup (a treatment scaled down to a
+smaller control) with a smoothing window of ordinary width. With a window of
+thousands of bases over a scaled pileup it is exact only with
+`--exact-rounding`, which makes it exact on every window and pileup
+([v1.3.1 release notes](docs/RELEASE_NOTES_v1.3.1.md)). Identity with a released MACS under this
 option is therefore stated for the inputs and machine tested
 ([methodology](docs/methodology.md), section 8.1). A summit whose smoothed slope
 is exactly 0 is kept by the rules of MACS2 and MACS3 through v3.0.4 and dropped
@@ -371,7 +376,9 @@ mode.
 - `--call-summits` with `--macs3`, at a summit whose smoothed slope is exactly
   0. MACS3 v3.0.5 and later keep or drop the summit by a rounding error that
   depends on the processor, an apparent error; RapidMACS computes the slope
-  exactly and drops it, as the rule of those versions does with a slope of 0.
+  with integer weights, so that a slope of 0 is 0, and drops the summit, as the
+  rule of those versions does with a slope of 0 (on a smoothing window of
+  thousands of bases over a scaled pileup, with `--exact-rounding`).
 - BEDPE with six mate columns. MACS takes columns 2 and 3 as the fragment,
   RapidMACS the span of both mates.
 
@@ -742,6 +749,8 @@ FIXTURE_FRAGS=/path/to/fragments.tsv.gz make test-macs3-frag-100k
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — version history and correctness fixes.
+- [v1.3.1 release notes](docs/RELEASE_NOTES_v1.3.1.md) — `--exact-rounding`: with
+  `--call-summits`, the smoothed slope as an exact sum on every window and every pileup.
 - [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) — the default is again the
   output of MACS2 2.2.9.1 and MACS3 v3.0.3; `--macs3`, `--macs-version` and
   `--reproducible-multifile`.
