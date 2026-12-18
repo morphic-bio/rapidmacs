@@ -99,7 +99,7 @@ void Usage() {
          "                  --macs-version 2.2.9.1 is the same.\n"
          "  --macs3, --macs-version 3.1.0  Output as MACS3 3.1.0: its -g sizes, its fragment-file\n"
          "                  summits, and with --call-summits its subpeaks, with the smoothed slope\n"
-         "                  computed exactly\n"
+         "                  computed with integer weights (see --exact-rounding)\n"
          "  --call-summits  Call multiple subpeak summits, by the rules of the version chosen\n"
          "  --macs3-legacy-summits  With --macs3: --call-summits with the smoothed slope in floating\n"
          "                  point as MACS3 3.1.0 computes it on OpenBLAS's Haswell kernels, the\n"
@@ -109,6 +109,11 @@ void Usage() {
          "                  floating point as MACS2 2.2.9.1 and MACS3 3.0.3 compute it on OpenBLAS's\n"
          "                  Haswell kernels: their files byte for byte there. For smoothing windows\n"
          "                  up to 1001 bp. Not with --macs3\n"
+         "  --exact-rounding  With --call-summits, in either mode: the smoothed slope as an exact sum\n"
+         "                  on every smoothing window and pileup. Without it the sum is exact on a\n"
+         "                  pileup of whole numbers and on a scaled pileup with an ordinary window,\n"
+         "                  and not with a window of thousands of bases over a scaled pileup. Not\n"
+         "                  with the two legacy-summits options\n"
          "  --min-length N / --max-gap N  Minimum peak length and largest gap to join (0 = default:\n"
          "                the mean fragment length, as MACS; on FRAG input the mean over the rows\n"
          "                of the file, before any selection by barcode)\n"
@@ -740,6 +745,7 @@ int main(int argc, char** argv) {
   bool macs2 = true;
   bool macs3_legacy_summits = false;
   bool macs2_legacy_summits = false;
+  bool exact_rounding = false;
   std::string macs_bed_treat_bdg;
   std::string macs_bed_lambda_bdg;
   std::string macs_bed_ppois_bdg;
@@ -1071,6 +1077,8 @@ int main(int argc, char** argv) {
       macs3_legacy_summits = true;
     } else if (a == "--macs2-legacy-summits") {
       macs2_legacy_summits = true;
+    } else if (a == "--exact-rounding") {
+      exact_rounding = true;
     } else if (a == "--call-summits") {
       macs_bed_call_summits = true;
     } else if (a == "--macs-bed-treat-bdg") {
@@ -1838,6 +1846,16 @@ int main(int argc, char** argv) {
     std::cerr << "[RapidMACS] " << (macs2_legacy_summits ? "--macs2-legacy-summits" : "--macs3-legacy-summits")
               << " has no effect without --call-summits\n";
   }
+  // The smoothed slope as an exact sum on every window and pileup.
+  if (exact_rounding && legacy_slope) {
+    std::cerr << "--exact-rounding computes the smoothed slope exactly and "
+              << (macs2_legacy_summits ? "--macs2-legacy-summits" : "--macs3-legacy-summits")
+              << " computes it in floating point as MACS does; give one of them\n";
+    return 2;
+  }
+  if (exact_rounding && !macs_bed_call_summits) {
+    std::cerr << "[RapidMACS] --exact-rounding has no effect without --call-summits\n";
+  }
   // MACS2 does not read fragment files. In the default mode they follow MACS3
   // 3.0.3, the last release of MACS2's line that reads them, so a name given
   // to -g stands for MACS3's size there.
@@ -2093,6 +2111,7 @@ int main(int argc, char** argv) {
         bp.call_summits = macs_bed_call_summits;
         bp.macs2_subpeaks = macs2;
         bp.legacy_slope = legacy_slope;
+        bp.exact_rounding = exact_rounding;
         bp.tag_size = static_cast<int32_t>(macs_tsize);
         bp.fold_enrichment_cutoff = fe_cutoff;
         if (min_length_explicit) bp.min_length = bdgpeakcall_min_len;
@@ -2139,6 +2158,7 @@ int main(int argc, char** argv) {
     bp.call_summits = macs_bed_call_summits;
     bp.macs2_subpeaks = macs2;
     bp.legacy_slope = legacy_slope;
+    bp.exact_rounding = exact_rounding;
     bp.tag_size = static_cast<int32_t>(macs_tsize);
     bp.fold_enrichment_cutoff = fe_cutoff;
     if (min_length_explicit) bp.min_length = bdgpeakcall_min_len;
@@ -2525,6 +2545,7 @@ int main(int argc, char** argv) {
     pr.call_summits = macs_bed_call_summits;
     pr.macs2_subpeaks = legacy_subpeaks;
     pr.legacy_slope = legacy_slope;
+    pr.exact_rounding = exact_rounding;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.fold_enrichment_cutoff = fe_cutoff;
     pr.peak_caller_threads = peak_caller_threads;
@@ -2897,6 +2918,7 @@ int main(int argc, char** argv) {
     pr.call_summits = macs_bed_call_summits;
     pr.macs2_subpeaks = legacy_subpeaks;
     pr.legacy_slope = legacy_slope;
+    pr.exact_rounding = exact_rounding;
     pr.score_pseudocount = frag_score_pseudocount;
     pr.fold_enrichment_cutoff = fe_cutoff;
     pr.peak_caller_threads = peak_caller_threads;

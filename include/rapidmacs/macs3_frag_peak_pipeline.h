@@ -76,6 +76,12 @@ struct Macs3FragPeakPipelineParams {
   // it on OpenBLAS's Haswell kernels (SubpeakRule): the subpeaks of MACS3 3.1.0,
   // or with macs2_subpeaks those of MACS2 2.2.9.1 and MACS3 3.0.3.
   bool legacy_slope = false;
+  // With call_summits and without legacy_slope: the smoothed slope as an exact
+  // sum on every smoothing window and pileup (--exact-rounding). Without it the
+  // sum is one running sum in a double, which is exact on a pileup of whole
+  // numbers and on a scaled pileup with an ordinary window, and not with a
+  // window of thousands of bases over a scaled pileup.
+  bool exact_rounding = false;
   double score_pseudocount = 0.0;
   // MACS3 callpeak applies PeakIO.filter_fc after region/summit calling.
   // Its default is 1.0, which removes statistically significant depletion

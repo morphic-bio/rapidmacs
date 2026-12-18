@@ -44,7 +44,11 @@ bool RunMacs3StyleBdgPeakCallFromBedGraph(const std::string& path_bdg,
 
 // How a peak is divided into subpeaks (--call-summits). MACS2 2.2.9.1 and MACS3
 // through 3.0.4 have one set of rules, MACS3 3.0.5 and 3.1.0 another.
-// kMacs3Subpeaks is the rules of 3.1.0 with the smoothed slope computed exactly.
+// kMacs3Subpeaks is the rules of 3.1.0 with the smoothed slope computed with
+// integer weights in one running sum, which is exact on a pileup of whole
+// numbers and on a scaled pileup with an ordinary window (docs/methodology.md,
+// section 8.1). kMacs3ExactSubpeaks and kMacs2ExactSubpeaks (--exact-rounding)
+// are the same two sets of rules with the sum exact on every window and pileup.
 // 3.1.0 marks a summit whose smoothed slope is 0 twice and then drops both
 // marks, and whether a slope is 0 depends there on rounding errors
 // (docs/methodology.md, section 8.1); with the exact slope every such summit is
@@ -63,10 +67,15 @@ enum {
   kMacs3Subpeaks = 1,
   kMacs2Subpeaks = 2,
   kMacs310Subpeaks = 3,
-  kMacs2LegacySubpeaks = 4
+  kMacs2LegacySubpeaks = 4,
+  kMacs3ExactSubpeaks = 5,
+  kMacs2ExactSubpeaks = 6
 };
 inline bool SubpeakRuleIsMacs2(int rule) {
-  return rule == kMacs2Subpeaks || rule == kMacs2LegacySubpeaks;
+  return rule == kMacs2Subpeaks || rule == kMacs2LegacySubpeaks || rule == kMacs2ExactSubpeaks;
+}
+inline bool SubpeakRuleExactSum(int rule) {
+  return rule == kMacs3ExactSubpeaks || rule == kMacs2ExactSubpeaks;
 }
 inline bool SubpeakRuleLegacySlope(int rule) {
   return rule == kMacs310Subpeaks || rule == kMacs2LegacySubpeaks;
@@ -77,11 +86,17 @@ inline bool SubpeakRuleLegacySlope(int rule) {
 // option, when it has none.
 bool Macs3LegacySlopeWindowSupported(int32_t min_length);
 std::string Macs3LegacySlopeWindowMessage(int32_t min_length, bool macs2 = false);
-inline int SubpeakRule(bool call_summits, bool macs2, bool legacy_slope) {
+// exact_rounding has no effect with legacy_slope, which is floating point by
+// definition.
+inline int SubpeakRule(bool call_summits, bool macs2, bool legacy_slope,
+                       bool exact_rounding = false) {
   return !call_summits ? kNoSubpeaks
-         : macs2       ? (legacy_slope ? kMacs2LegacySubpeaks : kMacs2Subpeaks)
-         : legacy_slope ? kMacs310Subpeaks
-                        : kMacs3Subpeaks;
+         : macs2       ? (legacy_slope     ? kMacs2LegacySubpeaks
+                          : exact_rounding ? kMacs2ExactSubpeaks
+                                           : kMacs2Subpeaks)
+         : legacy_slope   ? kMacs310Subpeaks
+         : exact_rounding ? kMacs3ExactSubpeaks
+                          : kMacs3Subpeaks;
 }
 
 // MACS3-style narrowPeak + summits: regions from ppois bdg (same as

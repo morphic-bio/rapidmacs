@@ -46,6 +46,9 @@ struct Macs3BedCallPeakParams {
   bool macs2_subpeaks = false;
   // With call_summits: the smoothed slope in floating point (see Macs3FragPeakPipelineParams).
   bool legacy_slope = false;
+  // With call_summits: the smoothed slope as an exact sum on every window and pileup
+  // (see Macs3FragPeakPipelineParams).
+  bool exact_rounding = false;
   std::string name_prefix;
   std::string treat_bdg;
   std::string lambda_bdg;

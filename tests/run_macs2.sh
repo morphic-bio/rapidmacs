@@ -248,6 +248,21 @@ grep -q -- "--macs2-legacy-summits has no effect without --call-summits" log || 
 grep -q -- "--macs3-legacy-summits has no effect without --call-summits" log || fail "no message for --macs3-legacy-summits alone"
 "${CLI}" -f BEDPE -t t.bedpe -g hs --call-summits --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
 ! grep -q "no effect" log || fail "a message that --macs3-legacy-summits has no effect where it has one"
+# --exact-rounding: the smoothed slope as an exact sum on every window and pileup. It is refused with the two
+# options that compute the slope in floating point. On a pileup of whole numbers the running sum is exact, so the
+# files are those written without the option.
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --exact-rounding --macs2-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
+refuse "give one of them" -f BEDPE -t t.bedpe -g hs --call-summits --exact-rounding --macs3-legacy-summits --macs3-frag-narrowpeak a --macs3-frag-summits b
+"${CLI}" -f BEDPE -t t.bedpe -g hs --exact-rounding --macs3-frag-narrowpeak a --macs3-frag-summits b >log 2>&1
+grep -q -- "--exact-rounding has no effect without --call-summits" log || fail "no message for --exact-rounding alone"
+for m in --macs2 --macs3; do
+  "${CLI}" -f BEDPE -t t.bedpe -g hs --call-summits "${m}" -n x --macs3-frag-narrowpeak er0.np --macs3-frag-summits er0.sm >log 2>&1 || fail "--call-summits ${m}: exit $?"
+  "${CLI}" -f BEDPE -t t.bedpe -g hs --call-summits "${m}" --exact-rounding -n x --macs3-frag-narrowpeak er1.np --macs3-frag-summits er1.sm >log 2>&1 || fail "--call-summits ${m} --exact-rounding: exit $?"
+  ! grep -q "no effect" log || fail "a message that --exact-rounding has no effect where it has one"
+  [[ -s er0.np ]] || fail "--call-summits ${m}: no peaks, so the test tests nothing"
+  cmp er0.np er1.np && cmp er0.sm er1.sm || fail "--call-summits ${m} --exact-rounding: another file on a pileup of whole numbers"
+done
+echo "PASS: --exact-rounding is refused with the legacy-summits options and writes the same files on a pileup of whole numbers, in both modes"
 refuse "not available for single-end input" -f BED -t t.bed -g hs --nomodel --bdgpeakcall-max-gap 0
 for o in --min-length --max-gap --bdgpeakcall-min-len --bdgpeakcall-max-gap; do for v in 1e3 10x abc "" -5; do
   refuse "Invalid value for ${o}: ${v}" -f BAMPE -t t.bam -g hs "${o}" "${v}" --macs3-frag-narrowpeak a --macs3-frag-summits b; done; done

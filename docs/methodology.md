@@ -353,7 +353,8 @@ in that code:
 5. a maximum in a gap below the cutoff was given to the first piece of the peak.
 
 By default RapidMACS follows MACS2 2.2.9.1 and MACS3 through 3.0.4 (`--macs2`). With
-`--macs3` it follows 3.1.0. Both modes compute the smoothed slope exactly (below); with
+`--macs3` it follows 3.1.0. Both modes compute the smoothed slope with integer weights, and
+with `--exact-rounding` as an exact sum on every input (below); with
 `--macs3-legacy-summits` the slope is computed in floating point, as MACS3 computes it on one
 library. For fragment files without a control the mode also
 selects the summit rule, which MACS3 applies when no maximum survives. A fragment file
@@ -395,8 +396,17 @@ can come out as a small number of either sign, and the summit is then kept. Of
 3.0.5, 3.1.0 and `main` report 55, 52 or 40, depending on the processor.
 
 **RapidMACS with `--macs3`.** It computes the slope with the integer
-weights k (the coefficients are k / sum(k²)), so that the sum over a pileup is
-exact and a slope of 0 is 0 on every machine. Nothing else differs from 3.1.0:
+weights k (the coefficients are k / sum(k²)) and adds the products in one
+running sum in double precision. That sum is exact, so that a slope of 0 is 0
+on every machine, on a pileup of whole numbers, and on a scaled pileup unless
+the window is wide or the values are far apart. On a smoothing window of
+thousands of bases over a scaled pileup it is not exact, and a slope of 0 can
+come out as a rounding error of either sign: a summit that the rule of 3.1.0
+drops can then be kept, and under MACS2's rules the summit can move by one
+base. With `--exact-rounding` (from v1.3.1) the sum is exact on every window
+and pileup: the running sum is used where it is exact, and elsewhere a sum that
+keeps what each addition rounds away and is rounded once at the end.
+Nothing else differs from 3.1.0:
 the signs `+ 0 -` are marked twice and both marks are dropped, so every such
 summit is dropped, on every machine. Of the 80 symmetric summits it reports 40,
 one for each peak. RapidMACS 1.2.0 to 1.2.6 marked `+ 0 -` once and kept these
@@ -417,7 +427,7 @@ and pycisTopic commands on 100,000 read pairs the files are the same (12,900 and
 machine of these tests, 7 of the 550,639 peaks of the ArchR command and 18 of
 the 331,192 of the pycisTopic command differ.
 
-**The default mode.** It computes the slope exactly too and applies
+**The default mode.** It computes the slope in the same way and applies
 MACS2's rules, under which the first of the two marks at a slope of 0 is the
 summit. MACS's own value there is a rounding error: the error of its
 coefficients times the pileup, plus that of the sum. Where it rounds to 0 at the

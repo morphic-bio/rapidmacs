@@ -447,7 +447,7 @@ class PassingBamRegion {
     CollectMacs3FragNarrowPeakRowsFromSavedScores(
         chrom_, scores_, treat_, lambda_, -0.5f, pr_.min_length, pr_.max_gap, rows_,
         pr_.byte_parity_summits ? &summits_ : nullptr,
-        SubpeakRule(pr_.call_summits, pr_.macs2_subpeaks, pr_.legacy_slope));
+        SubpeakRule(pr_.call_summits, pr_.macs2_subpeaks, pr_.legacy_slope, pr_.exact_rounding));
     scores_.p.clear();
     scores_.v.clear();
     treat_.p.clear();
@@ -939,7 +939,7 @@ bool CallBamStreamPeaks(BamStreamTracks* treatment, BamStreamTracks* control,
     *error = "invalid parameters for BAM peak calling";
     return false;
   }
-  const int subpeak_rule = SubpeakRule(pr.call_summits, pr.macs2_subpeaks, pr.legacy_slope);
+  const int subpeak_rule = SubpeakRule(pr.call_summits, pr.macs2_subpeaks, pr.legacy_slope, pr.exact_rounding);
   if (SubpeakRuleLegacySlope(subpeak_rule) && !Macs3LegacySlopeWindowSupported(pr.min_length)) {
     *error = Macs3LegacySlopeWindowMessage(pr.min_length, SubpeakRuleIsMacs2(subpeak_rule));
     return false;

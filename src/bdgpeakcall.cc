@@ -1,6 +1,7 @@
 #include "rapidmacs/bdgpeakcall.h"
 
 #include "rapidmacs/call_peaks.h"
+#include "exact_sum.h"
 #include "float_bp_table.h"
 #include "macs3_q_rank.h"
 #include "rapidmacs/peak_io.h"
@@ -757,8 +758,51 @@ void LegacySlopes(const double* x, size_t outputs, const double* w, int32_t wind
   }
 }
 
+// True when one running sum of k * value over a window of half width `half`, in
+// a double, is exact at every position. Every value is a whole multiple of one
+// power of two, q (its lowest bit that is set anywhere), and below 2^top in
+// magnitude. The products and every partial sum are then whole multiples of q
+// below half * (half + 1) * 2^top, and a double holds each of them while that is
+// at most 2^53 q. So it is for a pileup of whole numbers, and for a scaled
+// pileup unless the window is wide or the values are far apart: a float has 24
+// bits, which leaves 29 of a double's 53 for the sum of the weights and the
+// ratio of the values.
+bool RunningSlopeSumIsExact(const std::vector<float>& values, int32_t half) {
+  int lowest = std::numeric_limits<int>::max();
+  int top = std::numeric_limits<int>::min();
+  for (const float value : values) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const int field = static_cast<int>((bits >> 23) & 0xffu);
+    uint32_t mantissa = bits & 0x7fffffu;
+    if (field == 0xff) return false;  // not finite
+    if (field == 0 && mantissa == 0) continue;
+    // value = mantissa * 2^exponent
+    int exponent = -149;
+    if (field != 0) {
+      mantissa |= 0x800000u;
+      exponent = field - 150;
+    }
+    top = std::max(top, exponent + 24);
+    lowest = std::min(lowest, exponent + __builtin_ctz(mantissa));
+  }
+  if (top < lowest) return true;  // nothing but zeros
+  const int span = top - lowest;
+  if (span > 53) return false;
+  return static_cast<int64_t>(half) * (static_cast<int64_t>(half) + 1) <= (int64_t{1} << (53 - span));
+}
+
 // SignalProcessing.maxima of MACS. The slope is computed with integer weights,
-// so a slope of 0 is 0. The signs + 0 - then give two maxima at neighbouring
+// the products added in one running sum in a double. That sum is exact, so a
+// slope of 0 is 0, on a pileup of whole numbers and on a scaled pileup with an
+// ordinary window. With a window of thousands of bases over a scaled pileup, or
+// values that are far apart, it is not, and a slope of 0 can come out as a
+// rounding error.
+// exact_sum (--exact-rounding): exact on every window and pileup. The running
+// sum is used where it is exact (RunningSlopeSumIsExact), so the output there
+// is the same, and otherwise a sum that keeps what each addition rounds away
+// (ExactSum).
+// A slope of 0 gives the signs + 0 - and two maxima at neighbouring
 // positions, as in MACS: MACS2's rules keep the first as the summit and 3.1.0's
 // peak-shape filter drops both. MACS computes the slope in floating point.
 // Where it is exactly 0 its result is a rounding error, which rounds to 0 at
@@ -771,7 +815,8 @@ void LegacySlopes(const double* x, size_t outputs, const double* w, int32_t wind
 // the weights k/sum(k^2) and one running sum, which is the arithmetic of no
 // MACS installation.
 std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
-                                       int32_t window_size, bool legacy_weights) {
+                                       int32_t window_size, bool legacy_weights,
+                                       bool exact_sum) {
   std::vector<int32_t> maxima;
   if (signal.empty() || window_size < 1) return maxima;
   window_size = (window_size / 2) * 2 + 1;
@@ -811,9 +856,8 @@ std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
     LegacySlopes(values.data(), output_n, weights, window_size, slopes.data());
     for (size_t i = 0; i < output_n; ++i)
       signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(slopes[i]));
-  } else {
+  } else if (!exact_sum || RunningSlopeSumIsExact(padded, half)) {
     for (size_t i = 0; i < output_n; ++i) {
-      // k times a float is exact in a double, and so is the sum over a pileup.
       double derivative = 0.0;
       for (int32_t k = -half; k <= half; ++k) {
         derivative += static_cast<double>(k) *
@@ -821,6 +865,18 @@ std::vector<int32_t> Macs3SignalMaxima(const std::vector<float>& signal,
       }
       derivative /= denom;
       signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(derivative));
+    }
+  } else {
+    // k times a float is exact in a double (k stays below 2^29: a wider window
+    // takes a peak of more than 350 million bases).
+    ExactSum sum;
+    for (size_t i = 0; i < output_n; ++i) {
+      sum.Clear();
+      for (int32_t k = -half; k <= half; ++k) {
+        sum.Add(static_cast<double>(k) *
+                static_cast<double>(padded[i + static_cast<size_t>(k + half)]));
+      }
+      signs[i] = static_cast<int8_t>(SmoothedDerivativeSign(sum.Rounded() / denom));
     }
   }
   for (size_t i = 0; i + 1 < signs.size(); ++i) {
@@ -1150,7 +1206,8 @@ static bool CollectMacs3FragNarrowPeakRowsImpl(
       }
     }
     std::vector<int32_t> summit_offsets =
-        Macs3SignalMaxima(peakdata, min_length, SubpeakRuleLegacySlope(subpeaks));
+        Macs3SignalMaxima(peakdata, min_length, SubpeakRuleLegacySlope(subpeaks),
+                          SubpeakRuleExactSum(subpeaks));
     if (!summit_offsets.empty()) {
       const int32_t peak_length = r.end - r.start;
       const auto lo = std::lower_bound(summit_offsets.begin(),

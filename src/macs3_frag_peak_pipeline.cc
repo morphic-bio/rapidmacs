@@ -493,7 +493,7 @@ bool RunMacs3FragPeakPipelineFromFragments(
             qvalue_mode,
             params.macs3_float_score_math,
             &workspace.pos_array_positions,
-            SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope), params.fold_enrichment_cutoff)) {
+            SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope, params.exact_rounding), params.fold_enrichment_cutoff)) {
       if (own_workdir) {
         RemoveTree(work);
       }
@@ -570,7 +570,7 @@ bool RunMacs3FragPeakPipelineFromFragments(
               params.max_gap, params.score_pseudocount, &rows_by_chrom[i], pap,
               params.macs3_float_score_math,
               qvalue_mode ? &pqtable : nullptr,
-              SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope), packed)) {
+              SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope, params.exact_rounding), packed)) {
         ok[i] = 0;
         continue;
       }
@@ -1107,7 +1107,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
             stage_profile, n_frag_rows, params.name_prefix,
             qvalue_mode, params.macs3_float_score_math,
             &workspace->pos_array_positions,
-            SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope), params.fold_enrichment_cutoff)) {
+            SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope, params.exact_rounding), params.fold_enrichment_cutoff)) {
       cleanup_on_fail();
       return fail("RunMacs3FragPpoisNarrowPeaks failed");
     }
@@ -1182,7 +1182,7 @@ bool RunMacs3FragPeakPipelineFromWorkspace(
               params.max_gap, params.score_pseudocount, &rows_by_chrom[i], pap,
               params.macs3_float_score_math,
               qvalue_mode ? &pqtable : nullptr,
-              SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope), i < workspace->pos_array_packed.size() ? &workspace->pos_array_packed[i] : nullptr)) {
+              SubpeakRule(params.call_summits, params.macs2_subpeaks, params.legacy_slope, params.exact_rounding), i < workspace->pos_array_packed.size() ? &workspace->pos_array_packed[i] : nullptr)) {
         ok[i] = 0;
         continue;
       }
